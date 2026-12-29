@@ -28,6 +28,8 @@ A Godot 4.8 prototype using `VehicleBody3D` and the built-in Jolt 3D physics eng
 
 Gears step in order **P → R → N → D** with E / RB; Q / LB steps the other way. From the starting P gear, press E once for R or three times for D. D and R provide automatic creep when the throttle is released. The HUD shows the selected gear, speed, camera, and mouse state.
 
+Press **F3** to toggle the debug overlay, which displays local acceleration, shaped driver inputs, and per-wheel tyre grip. Vehicle, steering, input, and camera tuning is centralized in [vehicle_tuning.tres](./vehicle_tuning.tres); edit its exported fields in the Godot Inspector. Controller deadzones are applied there before response curves and pedal/steering smoothing. Grip transfer is a lightweight approximation driven by measured longitudinal and lateral acceleration.
+
 ## Smoke test
 
 Run the headless behavior checks from the same project folder:
@@ -36,7 +38,7 @@ Run the headless behavior checks from the same project folder:
 .\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/smoke_test.gd
 ```
 
-The test checks Jolt configuration, gear changes, Ackermann steering, throttle and engine braking, service/parking/hand brakes, D/R creep, neutral behavior, and camera cycling.
+The test checks Jolt configuration, the assigned tuning resource, debug overlay toggle, pedal deadzone, acceleration load transfer, gear changes, Ackermann steering, throttle and engine braking, service/parking/hand brakes, D/R creep, neutral behavior, and camera cycling.
 
 ## Manual test
 
@@ -47,3 +49,4 @@ The test checks Jolt configuration, gear changes, Ackermann steering, throttle a
 5. Select R with Q twice from D, then check reverse creep and throttle. Select N with Q once and confirm it coasts without engine force.
 6. Cycle chase, cockpit, and top-down cameras with C or controller Y. Click to capture the mouse for camera look, and press Esc to release it.
 7. With a controller connected, repeat using the analog triggers and sticks and the listed LB/RB/A/Y buttons.
+8. Press F3 and confirm local acceleration, driver inputs, and individual tyre-slip values update while driving.

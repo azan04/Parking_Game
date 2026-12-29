@@ -1,0 +1,56 @@
+[gd_resource type="Resource" script_class="VehicleTuning" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/vehicle_tuning.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+vehicle_mass = 1350.0
+engine_force = 1800.0
+reverse_force = 1200.0
+engine_braking_force = 10.0
+creep_force = 900.0
+creep_speed_mps = 1.8
+service_brake_force = 35.0
+parking_brake_force = 40.0
+handbrake_force = 45.0
+maximum_forward_speed = 35.0
+maximum_reverse_speed = 8.0
+wheel_radius = 0.34
+wheelbase = 2.57
+track_width = 1.56
+wheel_mount_offset_y = -0.12
+wheel_rest_length = 0.19
+suspension_travel = 0.2
+suspension_stiffness = 28.0
+suspension_max_force = 9000.0
+suspension_compression_damping = 0.36
+suspension_relaxation_damping = 0.48
+tire_friction_slip = 8.0
+wheel_roll_influence = 0.12
+weight_transfer_height = 0.48
+maximum_transfer_acceleration = 7.0
+tire_load_sensitivity = 0.12
+minimum_grip_multiplier = 0.72
+maximum_grip_multiplier = 1.2
+linear_damp = 0.08
+angular_damp = 1.2
+center_of_mass_height = 0.18
+max_steer_low_speed = 0.56
+max_steer_high_speed = 0.19
+speed_sensitive_speed = 27.0
+steering_response_curve = 1.55
+steering_rise_rate = 3.8
+steering_return_rate = 5.0
+pedal_deadzone = 0.12
+steering_deadzone = 0.16
+look_deadzone = 0.2
+throttle_response_curve = 1.15
+brake_response_curve = 1.0
+pedal_response_rate = 6.0
+camera_field_of_view = 72.0
+chase_distance = 7.2
+chase_height = 3.0
+top_down_height = 19.0
+camera_follow_speed = 5.5
+mouse_sensitivity = 0.0025
+stick_look_speed = 1.8

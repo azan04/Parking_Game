@@ -3,46 +3,7 @@ extends Node3D
 const GEARS: Array[String] = ["P", "R", "N", "D"]
 const CAMERA_NAMES: Array[String] = ["CHASE", "COCKPIT", "TOP-DOWN"]
 
-@export_group("Vehicle")
-@export var vehicle_mass: float = 1350.0
-@export var engine_force: float = 320.0
-@export var reverse_force: float = 450.0
-@export var engine_braking_force: float = 10.0
-@export var creep_force: float = 900.0
-@export var creep_speed_mps: float = 1.8
-@export var service_brake_force: float = 35.0
-@export var parking_brake_force: float = 40.0
-@export var handbrake_force: float = 45.0
-@export var maximum_forward_speed: float = 35.0
-@export var maximum_reverse_speed: float = 8.0
-@export var wheel_radius: float = 0.34
-@export var wheelbase: float = 2.57
-@export var track_width: float = 1.56
-@export var wheel_mount_offset_y: float = -0.12
-@export var wheel_rest_length: float = 0.19
-@export var suspension_travel: float = 0.20
-@export var suspension_stiffness: float = 28.0
-@export var suspension_max_force: float = 9000.0
-@export var suspension_compression_damping: float = 0.36
-@export var suspension_relaxation_damping: float = 0.48
-@export var tire_friction_slip: float = 8.0
-@export var wheel_roll_influence: float = 0.12
-
-@export_group("Steering")
-@export var max_steer_low_speed: float = 0.56
-@export var max_steer_high_speed: float = 0.19
-@export var speed_sensitive_speed: float = 27.0
-@export var steering_response_curve: float = 1.55
-@export var steering_rise_rate: float = 3.8
-@export var steering_return_rate: float = 5.0
-
-@export_group("Camera")
-@export var chase_distance: float = 7.2
-@export var chase_height: float = 3.0
-@export var top_down_height: float = 19.0
-@export var camera_follow_speed: float = 5.5
-@export var mouse_sensitivity: float = 0.0025
-@export var stick_look_speed: float = 1.8
+@export var tuning: VehicleTuning
 
 var vehicle: VehicleBody3D
 var front_left: VehicleWheel3D
@@ -53,12 +14,18 @@ var wheels: Array[VehicleWheel3D] = []
 var wheel_visuals: Array[MeshInstance3D] = []
 var camera: Camera3D
 var speed_label: Label
+var debug_label: Label
 var gear_index: int = 0
 var camera_index: int = 0
 var smoothed_steering_input: float = 0.0
+var smoothed_throttle_input: float = 0.0
+var smoothed_brake_input: float = 0.0
 var camera_yaw: float = 0.0
 var camera_pitch: float = 0.0
 var wheel_spin: float = 0.0
+var debug_overlay_visible: bool = false
+var last_local_velocity: Vector3 = Vector3.ZERO
+var local_acceleration: Vector3 = Vector3.ZERO
 
 
 func _ready() -> void:
@@ -77,6 +44,9 @@ func _process(delta: float) -> void:
 		gear_index = maxi(gear_index - 1, 0)
 	if Input.is_action_just_pressed("change_camera"):
 		camera_index = (camera_index + 1) % CAMERA_NAMES.size()
+	if Input.is_action_just_pressed("toggle_debug"):
+		debug_overlay_visible = not debug_overlay_visible
+		debug_label.visible = debug_overlay_visible
 	if Input.is_action_just_pressed("capture_mouse"):
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if Input.is_action_just_pressed("ui_cancel"):
@@ -88,59 +58,65 @@ func _process(delta: float) -> void:
 	_animate_wheels(delta)
 
 
-func _physics_process(_delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if vehicle == null:
 		return
 
-	var steering_axis := Input.get_axis("steer_right", "steer_left")
-	var steering_rate := steering_rise_rate if absf(steering_axis) > absf(smoothed_steering_input) else steering_return_rate
-	smoothed_steering_input = move_toward(smoothed_steering_input, steering_axis, steering_rate * _delta)
-	var curved_steering := signf(smoothed_steering_input) * pow(absf(smoothed_steering_input), steering_response_curve)
+	var steering_axis := _get_signed_input("steer_left", "steer_right", tuning.steering_deadzone)
+	var throttle_target := _get_input_strength("throttle", tuning.pedal_deadzone)
+	var brake_target := _get_input_strength("brake", tuning.pedal_deadzone)
+	var steering_is_increasing := absf(steering_axis) > absf(smoothed_steering_input) and (is_zero_approx(smoothed_steering_input) or signf(steering_axis) == signf(smoothed_steering_input))
+	var steering_rate := tuning.steering_rise_rate if steering_is_increasing else tuning.steering_return_rate
+	smoothed_steering_input = move_toward(smoothed_steering_input, steering_axis, steering_rate * delta)
+	smoothed_throttle_input = move_toward(smoothed_throttle_input, throttle_target, tuning.pedal_response_rate * delta)
+	smoothed_brake_input = move_toward(smoothed_brake_input, brake_target, tuning.pedal_response_rate * delta)
+	var curved_steering := signf(smoothed_steering_input) * pow(absf(smoothed_steering_input), tuning.steering_response_curve)
 	var forward_speed := vehicle.linear_velocity.dot(vehicle.global_basis.z)
-	var speed_ratio := clampf(absf(forward_speed) / speed_sensitive_speed, 0.0, 1.0)
-	var max_angle := lerpf(max_steer_low_speed, max_steer_high_speed, speed_ratio)
+	var speed_ratio := clampf(absf(forward_speed) / tuning.speed_sensitive_speed, 0.0, 1.0)
+	var max_angle := lerpf(tuning.max_steer_low_speed, tuning.max_steer_high_speed, speed_ratio)
 	_apply_ackermann(curved_steering * max_angle)
+	_update_tire_grip(delta)
 	_apply_drive_controls(forward_speed)
 
 
 func _apply_drive_controls(forward_speed: float) -> void:
-	var throttle_input := Input.get_action_strength("throttle")
-	var brake_input := Input.get_action_strength("brake")
+	var throttle_input := pow(smoothed_throttle_input, tuning.throttle_response_curve)
+	var brake_input := pow(smoothed_brake_input, tuning.brake_response_curve)
 	var handbrake_active := Input.is_action_pressed("handbrake")
 	var drive_input := 0.0 if brake_input > 0.05 else throttle_input
 	var drive_direction := 1.0 if gear_index == 3 else (-1.0 if gear_index == 1 else 0.0)
 	var resisting_wrong_direction := drive_direction != 0.0 and forward_speed * drive_direction < -0.35 and drive_input > 0.05
 
 	vehicle.engine_force = 0.0
-	vehicle.brake = brake_input * service_brake_force
+	vehicle.brake = brake_input * tuning.service_brake_force
 	for wheel in wheels:
 		wheel.engine_force = 0.0
 		wheel.brake = 0.0
 	if handbrake_active:
-		rear_left.brake = maxf(rear_left.brake, handbrake_force)
-		rear_right.brake = maxf(rear_right.brake, handbrake_force)
+		rear_left.brake = maxf(rear_left.brake, tuning.handbrake_force)
+		rear_right.brake = maxf(rear_right.brake, tuning.handbrake_force)
 
 	if gear_index == 0:
-		vehicle.brake = maxf(vehicle.brake, parking_brake_force)
+		vehicle.brake = maxf(vehicle.brake, tuning.parking_brake_force)
 		return
 
 	if drive_direction == 0.0:
 		return
 	if resisting_wrong_direction:
-		vehicle.brake = maxf(vehicle.brake, throttle_input * service_brake_force)
+		vehicle.brake = maxf(vehicle.brake, throttle_input * tuning.service_brake_force)
 		return
 
-	var selected_engine_force := reverse_force if drive_direction < 0.0 else engine_force
+	var selected_engine_force := tuning.reverse_force if drive_direction < 0.0 else tuning.engine_force
 	var speed_in_gear := maxf(forward_speed * drive_direction, 0.0)
-	var creep := creep_force * clampf(1.0 - speed_in_gear / creep_speed_mps, 0.0, 1.0) * (1.0 - drive_input)
+	var creep := tuning.creep_force * clampf(1.0 - speed_in_gear / tuning.creep_speed_mps, 0.0, 1.0) * (1.0 - drive_input)
 	if brake_input > 0.05:
 		creep = 0.0
-	var maximum_speed := maximum_reverse_speed if drive_direction < 0.0 else maximum_forward_speed
+	var maximum_speed := tuning.maximum_reverse_speed if drive_direction < 0.0 else tuning.maximum_forward_speed
 	var speed_fade := clampf(1.0 - speed_in_gear / maximum_speed, 0.0, 1.0)
 	var propulsion := (drive_input * selected_engine_force + creep) * speed_fade
 	var engine_braking := 0.0
 	if drive_input < 0.05 and speed_in_gear > 0.2:
-		engine_braking = engine_braking_force
+		engine_braking = tuning.engine_braking_force
 
 	vehicle.brake = maxf(vehicle.brake, engine_braking)
 	vehicle.engine_force = drive_direction * propulsion
@@ -152,28 +128,66 @@ func _apply_ackermann(center_angle: float) -> void:
 		front_right.steering = 0.0
 		return
 
-	var radius := wheelbase / tan(absf(center_angle))
-	var inner_angle := atan(wheelbase / maxf(radius - track_width * 0.5, 0.2))
-	var outer_angle := atan(wheelbase / (radius + track_width * 0.5))
+	var radius := tuning.wheelbase / tan(absf(center_angle))
+	var inner_angle := atan(tuning.wheelbase / maxf(radius - tuning.track_width * 0.5, 0.2))
+	var outer_angle := atan(tuning.wheelbase / (radius + tuning.track_width * 0.5))
 	if center_angle > 0.0:
-		front_left.steering = -inner_angle
-		front_right.steering = -outer_angle
-	else:
 		front_left.steering = outer_angle
 		front_right.steering = inner_angle
+	else:
+		front_left.steering = -inner_angle
+		front_right.steering = -outer_angle
+
+
+func _update_tire_grip(delta: float) -> void:
+	var local_velocity := vehicle.global_basis.inverse() * vehicle.linear_velocity
+	if delta > 0.0:
+		local_acceleration = (local_velocity - last_local_velocity) / delta
+	last_local_velocity = local_velocity
+
+	var longitudinal_acceleration := clampf(local_acceleration.z, -tuning.maximum_transfer_acceleration, tuning.maximum_transfer_acceleration)
+	var lateral_acceleration := clampf(local_acceleration.x, -tuning.maximum_transfer_acceleration, tuning.maximum_transfer_acceleration)
+	var front_load_fraction := clampf(0.5 - longitudinal_acceleration * tuning.weight_transfer_height / (9.8 * tuning.wheelbase), 0.25, 0.75)
+	var left_load_fraction := clampf(0.5 + lateral_acceleration * tuning.weight_transfer_height / (9.8 * tuning.track_width), 0.25, 0.75)
+	_set_wheel_grip(front_left, front_load_fraction * left_load_fraction)
+	_set_wheel_grip(front_right, front_load_fraction * (1.0 - left_load_fraction))
+	_set_wheel_grip(rear_left, (1.0 - front_load_fraction) * left_load_fraction)
+	_set_wheel_grip(rear_right, (1.0 - front_load_fraction) * (1.0 - left_load_fraction))
+
+
+func _set_wheel_grip(wheel: VehicleWheel3D, load_fraction: float) -> void:
+	var load_ratio := load_fraction / 0.25
+	var grip_multiplier := clampf(pow(load_ratio, tuning.tire_load_sensitivity), tuning.minimum_grip_multiplier, tuning.maximum_grip_multiplier)
+	wheel.wheel_friction_slip = tuning.tire_friction_slip * grip_multiplier
+
+
+func _get_input_strength(action_name: String, deadzone: float) -> float:
+	var raw_strength := Input.get_action_strength(action_name)
+	if raw_strength <= deadzone:
+		return 0.0
+	return clampf((raw_strength - deadzone) / (1.0 - deadzone), 0.0, 1.0)
+
+
+func _get_signed_input(positive_action: String, negative_action: String, deadzone: float) -> float:
+	var raw_axis := Input.get_action_strength(positive_action) - Input.get_action_strength(negative_action)
+	var magnitude := absf(raw_axis)
+	if magnitude <= deadzone:
+		return 0.0
+	var remapped_magnitude := clampf((magnitude - deadzone) / (1.0 - deadzone), 0.0, 1.0)
+	return signf(raw_axis) * remapped_magnitude
 
 
 func _read_controller_look(delta: float) -> void:
-	var look_x := Input.get_axis("look_left", "look_right")
-	var look_y := Input.get_axis("look_up", "look_down")
-	camera_yaw = wrapf(camera_yaw + look_x * stick_look_speed * delta, -PI, PI)
-	camera_pitch = clampf(camera_pitch - look_y * stick_look_speed * delta, -0.45, 0.45)
+	var look_x := _get_signed_input("look_right", "look_left", tuning.look_deadzone)
+	var look_y := _get_signed_input("look_down", "look_up", tuning.look_deadzone)
+	camera_yaw = wrapf(camera_yaw + look_x * tuning.stick_look_speed * delta, -PI, PI)
+	camera_pitch = clampf(camera_pitch - look_y * tuning.stick_look_speed * delta, -0.45, 0.45)
 
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		camera_yaw = wrapf(camera_yaw - event.relative.x * mouse_sensitivity, -PI, PI)
-		camera_pitch = clampf(camera_pitch - event.relative.y * mouse_sensitivity, -0.45, 0.45)
+		camera_yaw = wrapf(camera_yaw - event.relative.x * tuning.mouse_sensitivity, -PI, PI)
+		camera_pitch = clampf(camera_pitch - event.relative.y * tuning.mouse_sensitivity, -0.45, 0.45)
 
 
 func _update_camera(delta: float) -> void:
@@ -185,7 +199,7 @@ func _update_camera(delta: float) -> void:
 	var up_direction := Vector3.UP
 	match camera_index:
 		0:
-			var orbit_offset := Vector3(sin(camera_yaw) * chase_distance, chase_height + sin(camera_pitch) * 3.0, -cos(camera_yaw) * chase_distance)
+			var orbit_offset := Vector3(sin(camera_yaw) * tuning.chase_distance, tuning.chase_height + sin(camera_pitch) * 3.0, -cos(camera_yaw) * tuning.chase_distance)
 			target_position = vehicle.global_position + vehicle.global_basis * orbit_offset
 		1:
 			target_position = vehicle.to_global(Vector3(0.0, 0.45, 0.05))
@@ -195,14 +209,14 @@ func _update_camera(delta: float) -> void:
 			forward = forward.rotated(right, -camera_pitch).normalized()
 			look_target = target_position + forward * 12.0
 		_:
-			target_position = vehicle.global_position + Vector3(0.0, top_down_height, 0.01)
+			target_position = vehicle.global_position + Vector3(0.0, tuning.top_down_height, 0.01)
 			look_target = vehicle.global_position
 			up_direction = Vector3.FORWARD
 
 	if camera_index == 1:
 		camera.global_position = target_position
 	else:
-		var blend := 1.0 - exp(-camera_follow_speed * delta)
+		var blend := 1.0 - exp(-tuning.camera_follow_speed * delta)
 		camera.global_position = camera.global_position.lerp(target_position, blend)
 	camera.look_at(look_target, up_direction)
 
@@ -214,11 +228,22 @@ func _update_hud() -> void:
 	if vehicle != null:
 		speed_kph = vehicle.linear_velocity.length() * 3.6
 	var mouse_hint := "Mouse visible: click to capture" if Input.mouse_mode == Input.MOUSE_MODE_VISIBLE else "Mouse captured: Esc to release"
-	speed_label.text = "PARKING GROUND  |  %s  |  %05.1f km/h  |  %s\nWASD / Left stick: steer & drive    Space / A: handbrake    Q/E / LB/RB: gear\nC / Y: camera    Right stick / mouse: look    %s" % [
+	speed_label.text = "PARKING GROUND  |  %s  |  %05.1f km/h  |  %s\nWASD / Left stick: steer & drive    Space / A: handbrake    Q/E / LB/RB: gear\nC / Y: camera    Right stick / mouse: look    F3: debug    %s" % [
 		GEARS[gear_index],
 		speed_kph,
 		CAMERA_NAMES[camera_index],
 		mouse_hint
+	]
+	debug_label.text = "DEBUG  |  local accel: %.2f / %.2f m/s^2  |  steer: %.2f  throttle: %.2f  brake: %.2f\nTyre slip FL/FR/RL/RR: %.2f / %.2f / %.2f / %.2f" % [
+		local_acceleration.z,
+		local_acceleration.x,
+		smoothed_steering_input,
+		smoothed_throttle_input,
+		smoothed_brake_input,
+		front_left.wheel_friction_slip,
+		front_right.wheel_friction_slip,
+		rear_left.wheel_friction_slip,
+		rear_right.wheel_friction_slip
 	]
 
 
@@ -226,7 +251,7 @@ func _animate_wheels(delta: float) -> void:
 	if wheel_visuals.is_empty() or vehicle == null:
 		return
 	var forward_speed := vehicle.linear_velocity.dot(vehicle.global_basis.z)
-	wheel_spin += forward_speed * delta / maxf(wheel_radius, 0.01)
+	wheel_spin += forward_speed * delta / maxf(tuning.wheel_radius, 0.01)
 	for visual in wheel_visuals:
 		visual.rotation.x = wheel_spin
 
@@ -268,12 +293,12 @@ func _build_test_ground() -> void:
 func _build_vehicle() -> void:
 	vehicle = VehicleBody3D.new()
 	vehicle.name = "Sedan"
-	vehicle.mass = vehicle_mass
+	vehicle.mass = tuning.vehicle_mass
 	vehicle.position = Vector3(0.0, 1.0, -8.0)
-	vehicle.linear_damp = 0.08
-	vehicle.angular_damp = 1.2
+	vehicle.linear_damp = tuning.linear_damp
+	vehicle.angular_damp = tuning.angular_damp
 	vehicle.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
-	vehicle.center_of_mass = Vector3(0.0, -0.18, 0.0)
+	vehicle.center_of_mass = Vector3(0.0, -tuning.center_of_mass_height, 0.0)
 	add_child(vehicle)
 
 	var chassis_collision := CollisionShape3D.new()
@@ -296,10 +321,10 @@ func _build_vehicle() -> void:
 	_add_box_visual(vehicle, "LeftTaillight", Vector3(0.38, 0.16, 0.045), Vector3(-0.58, 0.11, -2.18), Color(0.72, 0.08, 0.06))
 	_add_box_visual(vehicle, "RightTaillight", Vector3(0.38, 0.16, 0.045), Vector3(0.58, 0.11, -2.18), Color(0.72, 0.08, 0.06))
 
-	front_left = _create_wheel("FrontLeft", Vector3(-track_width * 0.5, wheel_mount_offset_y, wheelbase * 0.5), true, true)
-	front_right = _create_wheel("FrontRight", Vector3(track_width * 0.5, wheel_mount_offset_y, wheelbase * 0.5), true, true)
-	rear_left = _create_wheel("RearLeft", Vector3(-track_width * 0.5, wheel_mount_offset_y, -wheelbase * 0.5), false, false)
-	rear_right = _create_wheel("RearRight", Vector3(track_width * 0.5, wheel_mount_offset_y, -wheelbase * 0.5), false, false)
+	front_left = _create_wheel("FrontLeft", Vector3(-tuning.track_width * 0.5, tuning.wheel_mount_offset_y, tuning.wheelbase * 0.5), true, true)
+	front_right = _create_wheel("FrontRight", Vector3(tuning.track_width * 0.5, tuning.wheel_mount_offset_y, tuning.wheelbase * 0.5), true, true)
+	rear_left = _create_wheel("RearLeft", Vector3(-tuning.track_width * 0.5, tuning.wheel_mount_offset_y, -tuning.wheelbase * 0.5), false, false)
+	rear_right = _create_wheel("RearRight", Vector3(tuning.track_width * 0.5, tuning.wheel_mount_offset_y, -tuning.wheelbase * 0.5), false, false)
 	wheels = [front_left, front_right, rear_left, rear_right]
 
 
@@ -309,22 +334,22 @@ func _create_wheel(wheel_name: String, wheel_position: Vector3, steering_wheel: 
 	wheel.position = wheel_position
 	wheel.use_as_steering = steering_wheel
 	wheel.use_as_traction = traction_wheel
-	wheel.wheel_radius = wheel_radius
-	wheel.wheel_rest_length = wheel_rest_length
-	wheel.suspension_travel = suspension_travel
-	wheel.suspension_stiffness = suspension_stiffness
-	wheel.suspension_max_force = suspension_max_force
-	wheel.damping_compression = suspension_compression_damping
-	wheel.damping_relaxation = suspension_relaxation_damping
-	wheel.wheel_friction_slip = tire_friction_slip
-	wheel.wheel_roll_influence = wheel_roll_influence
+	wheel.wheel_radius = tuning.wheel_radius
+	wheel.wheel_rest_length = tuning.wheel_rest_length
+	wheel.suspension_travel = tuning.suspension_travel
+	wheel.suspension_stiffness = tuning.suspension_stiffness
+	wheel.suspension_max_force = tuning.suspension_max_force
+	wheel.damping_compression = tuning.suspension_compression_damping
+	wheel.damping_relaxation = tuning.suspension_relaxation_damping
+	wheel.wheel_friction_slip = tuning.tire_friction_slip
+	wheel.wheel_roll_influence = tuning.wheel_roll_influence
 	vehicle.add_child(wheel)
 
 	var tire := MeshInstance3D.new()
 	tire.name = "PlaceholderTire"
 	var tire_mesh := CylinderMesh.new()
-	tire_mesh.top_radius = wheel_radius
-	tire_mesh.bottom_radius = wheel_radius
+	tire_mesh.top_radius = tuning.wheel_radius
+	tire_mesh.bottom_radius = tuning.wheel_radius
 	tire_mesh.height = 0.22
 	tire_mesh.radial_segments = 20
 	tire.mesh = tire_mesh
@@ -339,7 +364,7 @@ func _build_camera() -> void:
 	camera = Camera3D.new()
 	camera.name = "PlayerCamera"
 	camera.current = true
-	camera.fov = 72.0
+	camera.fov = tuning.camera_field_of_view
 	add_child(camera)
 
 
@@ -355,6 +380,16 @@ func _build_hud() -> void:
 	speed_label.add_theme_constant_override("shadow_offset_x", 2)
 	speed_label.add_theme_constant_override("shadow_offset_y", 2)
 	canvas.add_child(speed_label)
+	debug_label = Label.new()
+	debug_label.name = "DebugOverlay"
+	debug_label.position = Vector2(24.0, 98.0)
+	debug_label.add_theme_font_size_override("font_size", 16)
+	debug_label.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0))
+	debug_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.04, 0.9))
+	debug_label.add_theme_constant_override("shadow_offset_x", 2)
+	debug_label.add_theme_constant_override("shadow_offset_y", 2)
+	debug_label.visible = false
+	canvas.add_child(debug_label)
 
 
 func _add_box_visual(parent: Node3D, object_name: String, size: Vector3, object_position: Vector3, color: Color) -> MeshInstance3D:

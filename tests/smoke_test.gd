@@ -17,6 +17,53 @@ func _run_smoke_test() -> void:
 	var prototype := packed_scene.instantiate()
 	root.add_child(prototype)
 	await process_frame
+	var tuning := prototype.get("tuning") as VehicleTuning
+	if tuning == null:
+		_fail("The vehicle tuning resource was not assigned.")
+		return
+	var debug_key_events := InputMap.action_get_events("toggle_debug")
+	if debug_key_events.is_empty():
+		_fail("The debug overlay action has no input binding.")
+		return
+	var debug_key_event := debug_key_events[0] as InputEventKey
+	if debug_key_event == null or debug_key_event.physical_keycode != KEY_F3:
+		_fail("The debug overlay is not bound to F3.")
+		return
+	var debug_overlay := prototype.get_node("HUD/DebugOverlay") as Label
+	if debug_overlay == null or debug_overlay.visible:
+		_fail("The debug overlay should exist and start hidden.")
+		return
+	await _tap_action("toggle_debug")
+	if not debug_overlay.visible:
+		_fail("The debug overlay input action did not show the overlay.")
+		return
+	await _tap_action("toggle_debug")
+
+	Input.action_press("throttle")
+	for _frame in range(3):
+		await physics_frame
+	var ramped_throttle := float(prototype.get("smoothed_throttle_input"))
+	if ramped_throttle <= 0.0 or ramped_throttle >= 1.0:
+		_fail("Throttle input was not smoothed.")
+		return
+	Input.action_release("throttle")
+	for _frame in range(20):
+		await physics_frame
+
+	Input.action_press("throttle", 0.08)
+	if float(prototype.call("_get_input_strength", "throttle", tuning.pedal_deadzone)) != 0.0:
+		_fail("Pedal input below its configured deadzone was not ignored.")
+		return
+	Input.action_release("throttle")
+	prototype.set("local_acceleration", Vector3(0.0, 0.0, tuning.maximum_transfer_acceleration))
+	prototype.call("_update_tire_grip", 0.0)
+	var front_left := prototype.get("front_left") as VehicleWheel3D
+	var rear_left := prototype.get("rear_left") as VehicleWheel3D
+	if front_left.wheel_friction_slip >= rear_left.wheel_friction_slip:
+		_fail("Acceleration did not transfer tyre grip rearward.")
+		return
+	prototype.set("local_acceleration", Vector3.ZERO)
+	prototype.call("_update_tire_grip", 0.0)
 	for _frame in range(120):
 		await physics_frame
 
@@ -25,15 +72,52 @@ func _run_smoke_test() -> void:
 	if int(prototype.get("gear_index")) != 3:
 		_fail("Shift-up did not reach Drive.")
 		return
+	var vehicle := prototype.get_node("Sedan") as VehicleBody3D
 
 	Input.action_press("steer_left")
 	for _frame in range(24):
 		await physics_frame
 	Input.action_release("steer_left")
-	var front_left := prototype.get("front_left") as VehicleWheel3D
+	front_left = prototype.get("front_left") as VehicleWheel3D
 	var front_right := prototype.get("front_right") as VehicleWheel3D
-	if front_left.steering >= front_right.steering or absf(front_left.steering) <= absf(front_right.steering):
-		_fail("Left steering did not apply Ackermann inner/outer wheel angles.")
+	if front_left.steering <= 0.0 or front_right.steering <= 0.0 or absf(front_right.steering) <= absf(front_left.steering):
+		_fail("A did not steer left with the left wheel as the Ackermann inner wheel.")
+		return
+	Input.action_press("steer_right")
+	for _frame in range(24):
+		await physics_frame
+	Input.action_release("steer_right")
+	if front_left.steering >= 0.0 or front_right.steering >= 0.0 or absf(front_left.steering) <= absf(front_right.steering):
+		_fail("D did not steer right with the right wheel as the Ackermann inner wheel.")
+		return
+	var initial_x := vehicle.global_position.x
+	Input.action_press("steer_left")
+	Input.action_press("throttle")
+	for _frame in range(60):
+		await physics_frame
+	Input.action_release("steer_left")
+	Input.action_release("throttle")
+	if vehicle.global_position.x <= initial_x:
+		_fail("A did not move the sedan left while driving.")
+		return
+	for _frame in range(60):
+		await physics_frame
+	vehicle.global_transform = Transform3D(Basis.IDENTITY, Vector3(0.0, 1.0, -8.0))
+	vehicle.linear_velocity = Vector3.ZERO
+	vehicle.angular_velocity = Vector3.ZERO
+	prototype.set("smoothed_steering_input", 0.0)
+	prototype.set("smoothed_throttle_input", 0.0)
+	for _frame in range(60):
+		await physics_frame
+	initial_x = vehicle.global_position.x
+	Input.action_press("steer_right")
+	Input.action_press("throttle")
+	for _frame in range(60):
+		await physics_frame
+	Input.action_release("steer_right")
+	Input.action_release("throttle")
+	if vehicle.global_position.x >= initial_x:
+		_fail("D did not move the sedan right while driving.")
 		return
 	for _frame in range(60):
 		await physics_frame
@@ -42,13 +126,13 @@ func _run_smoke_test() -> void:
 	for _frame in range(240):
 		await physics_frame
 	Input.action_release("throttle")
-	var vehicle := prototype.get_node("Sedan") as VehicleBody3D
 	var forward_speed_before_braking := vehicle.linear_velocity.dot(vehicle.global_basis.z)
-	if forward_speed_before_braking < 1.0:
-		_fail("The sedan did not move under throttle.")
+	if forward_speed_before_braking < 5.0:
+		_fail("The sedan acceleration is still too weak under throttle.")
 		return
-	await physics_frame
-	if vehicle.brake < float(prototype.get("engine_braking_force")):
+	for _frame in range(20):
+		await physics_frame
+	if vehicle.brake < tuning.engine_braking_force:
 		_fail("Engine braking was not applied after releasing the throttle.")
 		return
 

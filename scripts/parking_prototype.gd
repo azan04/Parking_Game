@@ -4,6 +4,7 @@ const GEARS: Array[String] = ["P", "R", "N", "D"]
 const CAMERA_NAMES: Array[String] = ["CHASE", "COCKPIT", "TOP-DOWN"]
 const PROGRESS_PATH: String = "user://parking_progress.cfg"
 const SETTINGS_PATH: String = "user://parking_settings.cfg"
+const LEVEL_COUNT: int = 6
 const REBIND_ACTIONS: Array[String] = [
 	"throttle", "brake", "steer_left", "steer_right", "handbrake",
 	"shift_down", "shift_up", "change_camera", "pause_menu", "restart_challenge",
@@ -41,6 +42,15 @@ var collision_marker: MeshInstance3D
 var collision_timer: Timer
 var proximity_beep_player: AudioStreamPlayer
 var bay_highlights: Array[MeshInstance3D] = []
+var map_roots: Array[Node3D] = []
+var map_action_button: Button
+var home_overlay: ColorRect
+var home_menu: Control
+var home_first_focus: Button
+var level_complete_overlay: ColorRect
+var level_complete_menu: Control
+var level_complete_label: Label
+var level_complete_first_focus: Button
 var pause_menu: Control
 var settings_menu: Control
 var settings_overlay: ColorRect
@@ -69,17 +79,19 @@ var last_local_velocity: Vector3 = Vector3.ZERO
 var local_acceleration: Vector3 = Vector3.ZERO
 var challenges: Array[Dictionary] = []
 var challenge_index: int = 0
+var current_map_index: int = 0
 var challenge_active: bool = true
 var challenge_completed: bool = false
+var game_started: bool = false
 var completed_challenges: Dictionary = {}
 var last_collision_text: String = ""
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_define_challenges()
 	_load_progress()
 	_load_settings()
-	_define_challenges()
 	_build_parking_garage()
 	_build_challenge_bays()
 	_build_vehicle()
@@ -88,7 +100,14 @@ func _ready() -> void:
 	_build_menus()
 	_build_proximity_audio()
 	_setup_collision_feedback()
-	_start_challenge(challenge_index)
+	current_map_index = 0
+	_set_active_map(current_map_index)
+	_start_challenge(current_map_index)
+	game_started = false
+	get_tree().paused = true
+	home_overlay.visible = true
+	home_menu.visible = true
+	home_first_focus.grab_focus()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_update_camera(1.0)
 	_update_auxiliary_cameras()
@@ -96,6 +115,8 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	if get_tree().paused:
+		if home_overlay.visible or level_complete_overlay.visible:
+			return
 		if Input.is_action_just_pressed("pause_menu") or Input.is_action_just_pressed("ui_cancel"):
 			if settings_menu.visible:
 				_close_settings_menu()
@@ -118,14 +139,16 @@ func _process(delta: float) -> void:
 		_restart_challenge()
 	if Input.is_action_just_pressed("next_challenge"):
 		_next_challenge()
+	if Input.is_action_just_pressed("continue_map"):
+		_continue_to_next_level()
 	if Input.is_action_just_pressed("free_roam"):
 		_enter_free_roam()
 	if Input.is_action_just_pressed("challenge_forward"):
-		_start_challenge(0)
+		_select_map_challenge(0)
 	if Input.is_action_just_pressed("challenge_reverse"):
-		_start_challenge(1)
+		_select_map_challenge(1)
 	if Input.is_action_just_pressed("challenge_parallel"):
-		_start_challenge(2)
+		_select_map_challenge(2)
 	if Input.is_action_just_pressed("capture_mouse"):
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if Input.is_action_just_pressed("ui_cancel") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -418,7 +441,9 @@ func _update_hud() -> void:
 	if vehicle != null:
 		speed_kph = vehicle.linear_velocity.length() * 3.6
 	var mouse_hint := "Mouse visible: click to capture" if Input.mouse_mode == Input.MOUSE_MODE_VISIBLE else "Mouse captured: Esc to release"
-	speed_label.text = "MULTI-STOREY PARKING  |  %s  |  %05.1f km/h  |  %s\nWASD / Left stick: steer & drive    Space / A: handbrake    Q/E / LB/RB: gear\n1/2/3: challenges    R: restart    N: next    F: free roam    C / Y: camera    F3: debug    %s" % [
+	speed_label.text = "MULTI-STOREY PARKING  |  LEVEL %d / %d  |  %s  |  %05.1f km/h  |  %s\nWASD / Left stick: steer & drive    Space / A: handbrake    Q/E / LB/RB: gear\nR: retry    N: continue after completion    F: free roam    C / Y: camera    F3: debug    %s" % [
+		current_map_index + 1,
+		LEVEL_COUNT,
 		GEARS[gear_index],
 		speed_kph,
 		CAMERA_NAMES[camera_index],
@@ -427,7 +452,8 @@ func _update_hud() -> void:
 	if challenge_active and not challenge_completed:
 		challenge_label.text = "%s  |  Park fully inside, align, stop, then select P." % String(challenges[challenge_index]["name"])
 	elif challenge_completed:
-		challenge_label.text = "%s  |  PARKED SUCCESSFULLY - progress saved." % String(challenges[challenge_index]["name"])
+		var completion_message := "LEVEL COMPLETE - use Continue to proceed." if _is_map_complete(current_map_index) else "PARKED SUCCESSFULLY - progress saved."
+		challenge_label.text = "%s  |  %s" % [String(challenges[challenge_index]["name"]), completion_message]
 	else:
 		challenge_label.text = "FREE ROAM  |  No timer. Choose a challenge whenever you like."
 	collision_label.text = last_collision_text
@@ -468,7 +494,8 @@ func _define_challenges() -> void:
 			"width": 3.2,
 			"depth": 6.2,
 			"spawn": Vector3(-10.0, 1.0, -22.0),
-			"spawn_yaw": 0.0
+			"spawn_yaw": 0.0,
+			"map": 0
 		},
 		{
 			"name": "REVERSE PARK",
@@ -477,7 +504,8 @@ func _define_challenges() -> void:
 			"width": 3.2,
 			"depth": 6.2,
 			"spawn": Vector3(-3.0, 1.0, -5.0),
-			"spawn_yaw": 0.0
+			"spawn_yaw": 0.0,
+			"map": 1
 		},
 		{
 			"name": "PARALLEL PARK",
@@ -486,7 +514,38 @@ func _define_challenges() -> void:
 			"width": 3.3,
 			"depth": 6.4,
 			"spawn": Vector3(3.0, 1.0, 12.0),
-			"spawn_yaw": PI * 0.5
+			"spawn_yaw": PI * 0.5,
+			"map": 2
+		},
+		{
+			"name": "FORWARD PARK",
+			"center": Vector3(-18.0, 6.075, 24.0),
+			"yaw": 0.0,
+			"width": 3.2,
+			"depth": 6.2,
+			"spawn": Vector3(-18.0, 7.075, 20.0),
+			"spawn_yaw": 0.0,
+			"map": 3
+		},
+		{
+			"name": "REVERSE PARK",
+			"center": Vector3(-9.0, 6.075, 24.0),
+			"yaw": 0.0,
+			"width": 3.2,
+			"depth": 6.2,
+			"spawn": Vector3(-9.0, 7.075, 28.0),
+			"spawn_yaw": 0.0,
+			"map": 4
+		},
+		{
+			"name": "PARALLEL PARK",
+			"center": Vector3(15.0, 6.075, 24.0),
+			"yaw": PI * 0.5,
+			"width": 3.3,
+			"depth": 6.4,
+			"spawn": Vector3(8.0, 7.075, 24.0),
+			"spawn_yaw": PI * 0.5,
+			"map": 5
 		}
 	]
 
@@ -499,15 +558,21 @@ func _load_progress() -> void:
 	if result != OK:
 		push_error("Could not load parking progress: %s" % error_string(result))
 		return
-	challenge_index = clampi(int(progress.get_value("parking", "challenge_index", 0)), 0, 2)
+	challenge_index = clampi(int(progress.get_value("parking", "challenge_index", 0)), 0, challenges.size() - 1)
+	current_map_index = clampi(int(progress.get_value("parking", "current_map_index", challenge_index)), 0, LEVEL_COUNT - 1)
 	var saved_completions: Variant = progress.get_value("parking", "completed", {})
 	if saved_completions is Dictionary:
 		completed_challenges = saved_completions
+	while current_map_index > 0 and not _is_map_complete(current_map_index - 1):
+		current_map_index = 0
+	if int(challenges[challenge_index]["map"]) != current_map_index:
+		challenge_index = current_map_index
 
 
 func _save_progress() -> void:
 	var progress := ConfigFile.new()
 	progress.set_value("parking", "challenge_index", challenge_index)
+	progress.set_value("parking", "current_map_index", current_map_index)
 	progress.set_value("parking", "completed", completed_challenges)
 	var result := progress.save(PROGRESS_PATH)
 	if result != OK:
@@ -517,9 +582,13 @@ func _save_progress() -> void:
 func _start_challenge(index: int, reset_vehicle: bool = true) -> void:
 	if challenges.is_empty():
 		return
-	challenge_index = posmod(index, challenges.size())
+	var requested_index := clampi(index, 0, challenges.size() - 1)
+	if int(challenges[requested_index]["map"]) != current_map_index or not _is_level_unlocked(requested_index):
+		return
+	challenge_index = requested_index
 	challenge_active = true
 	challenge_completed = false
+	level_complete_overlay.visible = false
 	for bay_index in range(bay_highlights.size()):
 		bay_highlights[bay_index].visible = bay_index == challenge_index
 	gear_index = 0
@@ -533,6 +602,7 @@ func _start_challenge(index: int, reset_vehicle: bool = true) -> void:
 		smoothed_throttle_input = 0.0
 		smoothed_brake_input = 0.0
 	_save_progress()
+	_update_map_progress_ui()
 
 
 func _restart_challenge() -> void:
@@ -543,7 +613,98 @@ func _restart_challenge() -> void:
 
 
 func _next_challenge() -> void:
-	_start_challenge((challenge_index + 1) % challenges.size())
+	_continue_to_next_level()
+
+
+func _select_map_challenge(local_index: int) -> void:
+	_start_challenge(posmod(local_index, challenges.size()))
+
+
+func _is_map_complete(map_index: int) -> bool:
+	return bool(completed_challenges.get(str(map_index), false))
+
+
+func _is_level_unlocked(level_index: int) -> bool:
+	return level_index == 0 or _is_map_complete(level_index - 1)
+
+
+func _continue_to_next_level() -> void:
+	if not _is_map_complete(current_map_index):
+		return
+	if current_map_index >= LEVEL_COUNT - 1:
+		_return_to_home_screen()
+		return
+	_switch_to_map(current_map_index + 1)
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _return_to_first_map() -> void:
+	if current_map_index == 0:
+		return
+	_switch_to_map(0)
+
+
+func _switch_to_map(map_index: int) -> void:
+	if map_index < 0 or map_index >= map_roots.size():
+		return
+	if not _is_level_unlocked(map_index):
+		return
+	current_map_index = map_index
+	_set_active_map(current_map_index)
+	_start_challenge(current_map_index)
+	_save_progress()
+	_update_map_progress_ui()
+
+
+func _update_map_progress_ui() -> void:
+	if map_action_button == null:
+		return
+	if _is_map_complete(current_map_index):
+		map_action_button.text = "Continue" if current_map_index < LEVEL_COUNT - 1 else "Finish"
+		map_action_button.disabled = false
+	else:
+		map_action_button.text = "Level %d locked" % (current_map_index + 2)
+		map_action_button.disabled = true
+
+
+func _start_game() -> void:
+	current_map_index = 0
+	_set_active_map(current_map_index)
+	_start_challenge(current_map_index)
+	game_started = true
+	home_overlay.visible = false
+	level_complete_overlay.visible = false
+	get_tree().paused = false
+
+
+func _show_level_complete() -> void:
+	level_complete_label.text = "LEVEL %d COMPLETE\n%s" % [
+		current_map_index + 1,
+		String(challenges[challenge_index]["name"])
+	]
+	level_complete_overlay.visible = true
+	get_tree().paused = true
+	level_complete_first_focus.grab_focus()
+
+
+func _retry_level() -> void:
+	_start_challenge(current_map_index)
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _return_to_home_screen() -> void:
+	game_started = false
+	level_complete_overlay.visible = false
+	home_overlay.visible = true
+	home_menu.visible = true
+	get_tree().paused = true
+	home_first_focus.grab_focus()
+
+
+func _quit_game() -> void:
+	get_tree().quit()
 
 
 func _enter_free_roam() -> void:
@@ -584,6 +745,8 @@ func _check_parking_success() -> void:
 	challenge_completed = true
 	completed_challenges[str(challenge_index)] = true
 	_save_progress()
+	_update_map_progress_ui()
+	_show_level_complete()
 
 
 func _setup_collision_feedback() -> void:
@@ -636,50 +799,88 @@ func _build_parking_garage() -> void:
 	light.shadow_enabled = true
 	add_child(light)
 
-	_add_static_box(self, "LowerLevelSlab", Vector3(56.0, 0.4, 64.0), Vector3(0.0, -0.2, 0.0), Color(0.25, 0.28, 0.29))
-	for wall_x in [-28.0, 28.0]:
-		_add_static_box(self, "PerimeterWall", Vector3(0.5, 4.8, 64.0), Vector3(wall_x, 2.2, 0.0), Color(0.38, 0.40, 0.40))
-	for wall_z in [-32.0, 32.0]:
-		_add_static_box(self, "PerimeterWall", Vector3(56.0, 4.8, 0.5), Vector3(0.0, 2.2, wall_z), Color(0.38, 0.40, 0.40))
+	for map_index in range(LEVEL_COUNT):
+		var map_root := Node3D.new()
+		map_root.name = "Map%d" % (map_index + 1)
+		add_child(map_root)
+		map_roots.append(map_root)
+		if map_index < 3:
+			_build_first_map(map_root)
+		else:
+			_build_second_map(map_root)
+	_set_active_map(current_map_index)
 
-	_add_static_box(self, "UpperLevelSlab", Vector3(54.0, 0.45, 14.0), Vector3(0.0, 5.85, 24.5), Color(0.30, 0.32, 0.32))
-	_add_static_box(self, "UpperLevelFrontWall", Vector3(37.0, 1.4, 0.3), Vector3(-8.5, 6.6, 17.4), Color(0.40, 0.42, 0.42))
-	_add_static_box(self, "UpperLevelFrontWall", Vector3(4.0, 1.4, 0.3), Vector3(26.0, 6.6, 17.4), Color(0.40, 0.42, 0.42))
-	_add_static_box(self, "UpperLevelSideWall", Vector3(0.3, 1.4, 14.0), Vector3(-27.0, 6.6, 24.5), Color(0.40, 0.42, 0.42))
+
+func _build_first_map(map_root: Node3D) -> void:
+	_add_static_box(map_root, "Map1Ground", Vector3(56.0, 0.4, 64.0), Vector3(0.0, -0.2, 0.0), Color(0.25, 0.28, 0.29))
+	for wall_x in [-28.0, 28.0]:
+		_add_static_box(map_root, "PerimeterWall", Vector3(0.5, 4.8, 64.0), Vector3(wall_x, 2.2, 0.0), Color(0.38, 0.40, 0.40))
+	for wall_z in [-32.0, 32.0]:
+		_add_static_box(map_root, "PerimeterWall", Vector3(56.0, 4.8, 0.5), Vector3(0.0, 2.2, wall_z), Color(0.38, 0.40, 0.40))
+
+	for column_x in [-24.0, -16.0]:
+		for column_z in [-25.0, -3.0, 7.0, 14.0]:
+			_add_static_box(map_root, "SupportPillar", Vector3(0.65, 6.0, 0.65), Vector3(column_x, 2.8, column_z), Color(0.52, 0.53, 0.52))
+	_add_static_box(map_root, "AisleKerb", Vector3(0.28, 0.22, 32.0), Vector3(-18.0, 0.11, -16.0), Color(0.78, 0.74, 0.62))
+	_add_static_box(map_root, "AisleKerb", Vector3(0.28, 0.22, 32.0), Vector3(18.0, 0.11, -16.0), Color(0.78, 0.74, 0.62))
+	_add_box_visual(map_root, "LowerLevelLaneMarking", Vector3(0.10, 0.025, 44.0), Vector3(0.0, 0.018, 0.0), Color(0.91, 0.75, 0.23))
+	for parked_position in [
+		Vector3(-18.0, 0.0, -27.0), Vector3(-9.0, 0.0, -27.0),
+		Vector3(-17.0, 0.0, 3.0), Vector3(23.0, 0.0, -18.0),
+		Vector3(13.0, 0.0, 7.8), Vector3(13.0, 0.0, 16.2)
+	]:
+		_add_parked_car(map_root, parked_position, 0.0 if parked_position.z < 0.0 else PI * 0.5)
+
+
+func _build_second_map(map_root: Node3D) -> void:
+	_add_static_box(map_root, "Map2Ground", Vector3(56.0, 0.4, 64.0), Vector3(0.0, -0.2, 0.0), Color(0.25, 0.28, 0.29))
+	for wall_x in [-28.0, 28.0]:
+		_add_static_box(map_root, "Map2PerimeterWall", Vector3(0.5, 4.8, 64.0), Vector3(wall_x, 2.2, 0.0), Color(0.38, 0.40, 0.40))
+	for wall_z in [-32.0, 32.0]:
+		_add_static_box(map_root, "Map2PerimeterWall", Vector3(56.0, 4.8, 0.5), Vector3(0.0, 2.2, wall_z), Color(0.38, 0.40, 0.40))
+
+	_add_static_box(map_root, "UpperLevelSlab", Vector3(54.0, 0.45, 14.0), Vector3(0.0, 5.85, 24.5), Color(0.30, 0.32, 0.32))
+	_add_static_box(map_root, "UpperLevelFrontWall", Vector3(37.0, 1.4, 0.3), Vector3(-8.5, 6.6, 17.4), Color(0.40, 0.42, 0.42))
+	_add_static_box(map_root, "UpperLevelFrontWall", Vector3(4.0, 1.4, 0.3), Vector3(26.0, 6.6, 17.4), Color(0.40, 0.42, 0.42))
+	_add_static_box(map_root, "UpperLevelSideWall", Vector3(0.3, 1.4, 14.0), Vector3(-27.0, 6.6, 24.5), Color(0.40, 0.42, 0.42))
 	for ramp_x in [16.0, 22.0]:
-		_add_static_box(self, "AccessRamp", Vector3(5.5, 0.38, 18.0), Vector3(ramp_x, 2.92, 8.5), Color(0.32, 0.34, 0.34), Vector3(-19.0, 0.0, 0.0))
+		_add_static_box(map_root, "AccessRamp", Vector3(5.5, 0.38, 18.0), Vector3(ramp_x, 2.92, 8.5), Color(0.32, 0.34, 0.34), Vector3(-19.0, 0.0, 0.0))
 		var ramp_markings := Node3D.new()
 		ramp_markings.name = "RampMarkings"
 		ramp_markings.position = Vector3(ramp_x, 2.92, 8.5)
 		ramp_markings.rotation_degrees.x = -19.0
-		add_child(ramp_markings)
+		map_root.add_child(ramp_markings)
 		_add_box_visual(ramp_markings, "RampLaneMarking", Vector3(0.10, 0.025, 17.0), Vector3.ZERO, Color(0.95, 0.88, 0.61))
 		for side in [-1.0, 1.0]:
-			_add_static_box(self, "RampKerb", Vector3(0.28, 0.65, 18.0), Vector3(ramp_x + side * 2.8, 3.15, 8.5), Color(0.67, 0.65, 0.58), Vector3(-19.0, 0.0, 0.0))
+			_add_static_box(map_root, "RampKerb", Vector3(0.28, 0.65, 18.0), Vector3(ramp_x + side * 2.8, 3.15, 8.5), Color(0.67, 0.65, 0.58), Vector3(-19.0, 0.0, 0.0))
 
 	for column_x in [-24.0, -16.0]:
 		for column_z in [-25.0, -3.0, 7.0, 14.0]:
-			_add_static_box(self, "SupportPillar", Vector3(0.65, 6.0, 0.65), Vector3(column_x, 2.8, column_z), Color(0.52, 0.53, 0.52))
-	_add_static_box(self, "AisleKerb", Vector3(0.28, 0.22, 32.0), Vector3(-18.0, 0.11, -16.0), Color(0.78, 0.74, 0.62))
-	_add_static_box(self, "AisleKerb", Vector3(0.28, 0.22, 32.0), Vector3(18.0, 0.11, -16.0), Color(0.78, 0.74, 0.62))
-
-	_add_box_visual(self, "LowerLevelLaneMarking", Vector3(0.10, 0.025, 44.0), Vector3(0.0, 0.018, 0.0), Color(0.91, 0.75, 0.23))
-	_add_static_box(self, "UpperLevelKerb", Vector3(54.0, 0.22, 0.25), Vector3(0.0, 6.2, 31.7), Color(0.78, 0.74, 0.62))
-
+			_add_static_box(map_root, "SupportPillar", Vector3(0.65, 6.0, 0.65), Vector3(column_x, 2.8, column_z), Color(0.52, 0.53, 0.52))
+	_add_static_box(map_root, "UpperLevelKerb", Vector3(54.0, 0.22, 0.25), Vector3(0.0, 6.2, 31.7), Color(0.78, 0.74, 0.62))
 	for parked_position in [
-		Vector3(-18.0, 0.0, -27.0), Vector3(-9.0, 0.0, -27.0),
-		Vector3(-17.0, 0.0, 3.0), Vector3(23.0, 0.0, -18.0),
-		Vector3(13.0, 0.0, 7.8), Vector3(13.0, 0.0, 16.2),
-		Vector3(-17.0, 6.075, 22.0), Vector3(-8.0, 6.075, 27.0),
-		Vector3(1.0, 6.075, 22.0), Vector3(10.0, 6.075, 27.0)
+		Vector3(-24.0, 6.075, 24.0), Vector3(25.0, 6.075, 24.0)
 	]:
-		_add_parked_car(parked_position, 0.0 if parked_position.z < 0.0 else PI * 0.5)
+		_add_parked_car(map_root, parked_position, 0.0)
+
+
+func _set_active_map(map_index: int) -> void:
+	for index in range(map_roots.size()):
+		var active := index == map_index
+		var map_root := map_roots[index]
+		map_root.visible = active
+		for node in map_root.find_children("*", "CollisionObject3D", true, false):
+			var collision_object := node as CollisionObject3D
+			collision_object.collision_layer = 1 if active else 0
+			collision_object.collision_mask = 1 if active else 0
 
 
 func _build_challenge_bays() -> void:
 	for index in range(challenges.size()):
 		var challenge := challenges[index]
+		var map_index: int = challenge["map"]
 		_add_parking_bay(
+			map_roots[map_index],
 			String(challenge["name"]),
 			challenge["center"],
 			float(challenge["yaw"]),
@@ -689,12 +890,12 @@ func _build_challenge_bays() -> void:
 		)
 
 
-func _add_parking_bay(bay_name: String, center: Vector3, yaw: float, width: float, depth: float, active: bool) -> void:
+func _add_parking_bay(parent: Node3D, bay_name: String, center: Vector3, yaw: float, width: float, depth: float, active: bool) -> void:
 	var bay := Node3D.new()
 	bay.name = bay_name.replace(" ", "")
 	bay.position = center
 	bay.rotation.y = yaw
-	add_child(bay)
+	parent.add_child(bay)
 	var line_color := Color(1.0, 0.76, 0.20) if active else Color(0.88, 0.87, 0.76)
 	_add_box_visual(bay, "BaySide", Vector3(0.10, 0.035, depth), Vector3(-width * 0.5, 0.025, 0.0), line_color)
 	_add_box_visual(bay, "BaySide", Vector3(0.10, 0.035, depth), Vector3(width * 0.5, 0.025, 0.0), line_color)
@@ -725,12 +926,12 @@ func _add_static_box(parent: Node3D, object_name: String, size: Vector3, object_
 	return body
 
 
-func _add_parked_car(car_position: Vector3, yaw: float) -> void:
+func _add_parked_car(parent: Node3D, car_position: Vector3, yaw: float) -> void:
 	var parked_car := StaticBody3D.new()
 	parked_car.name = "ParkedPlaceholderCar"
 	parked_car.position = car_position
 	parked_car.rotation.y = yaw
-	add_child(parked_car)
+	parent.add_child(parked_car)
 	var shape := BoxShape3D.new()
 	shape.size = Vector3(1.9, 1.25, 4.4)
 	var collision := CollisionShape3D.new()
@@ -868,18 +1069,12 @@ func _build_hud() -> void:
 	buttons.size = Vector2(1120.0, 40.0)
 	buttons.add_theme_constant_override("separation", 8)
 	canvas.add_child(buttons)
-	var forward_button := _add_hud_button(buttons, "Forward (1)")
-	forward_button.pressed.connect(_start_challenge.bind(0))
-	var reverse_button := _add_hud_button(buttons, "Reverse (2)")
-	reverse_button.pressed.connect(_start_challenge.bind(1))
-	var parallel_button := _add_hud_button(buttons, "Parallel (3)")
-	parallel_button.pressed.connect(_start_challenge.bind(2))
 	var restart_button := _add_hud_button(buttons, "Restart (R)")
 	restart_button.pressed.connect(_restart_challenge)
-	var next_button := _add_hud_button(buttons, "Next (N)")
-	next_button.pressed.connect(_next_challenge)
 	var roam_button := _add_hud_button(buttons, "Free roam (F)")
 	roam_button.pressed.connect(_enter_free_roam)
+	map_action_button = _add_hud_button(buttons, "Next level locked")
+	map_action_button.pressed.connect(_on_map_action_pressed)
 	collision_label = Label.new()
 	collision_label.name = "CollisionLocation"
 	collision_label.position = Vector2(24.0, 198.0)
@@ -926,6 +1121,11 @@ func _build_hud() -> void:
 		view_label.visible = index < 2
 		canvas.add_child(view_label)
 		auxiliary_labels.append(view_label)
+	_update_map_progress_ui()
+
+
+func _on_map_action_pressed() -> void:
+	_continue_to_next_level()
 
 
 func _build_proximity_audio() -> void:
@@ -1082,6 +1282,78 @@ func _build_menus() -> void:
 	var back_button := _make_menu_button("Back")
 	back_button.pressed.connect(_close_settings_menu)
 	settings_content.add_child(back_button)
+
+	home_overlay = _create_fullscreen_overlay(canvas, "HomeScreen")
+	var home_center := CenterContainer.new()
+	home_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	home_overlay.add_child(home_center)
+	home_menu = PanelContainer.new()
+	home_menu.custom_minimum_size = Vector2(520.0, 0.0)
+	home_center.add_child(home_menu)
+	var home_content := VBoxContainer.new()
+	home_content.add_theme_constant_override("separation", 18)
+	home_menu.add_child(home_content)
+	var home_title := Label.new()
+	home_title.text = "PARKING GARAGE"
+	home_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	home_title.add_theme_font_size_override("font_size", 34)
+	home_content.add_child(home_title)
+	var home_description := Label.new()
+	home_description.text = "Six parking levels. Complete each level to unlock the next."
+	home_description.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	home_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	home_content.add_child(home_description)
+	home_first_focus = _make_menu_button("Start Game - Level 1")
+	home_first_focus.name = "StartGameButton"
+	home_first_focus.pressed.connect(_start_game)
+	home_content.add_child(home_first_focus)
+	var home_quit_button := _make_menu_button("Quit")
+	home_quit_button.pressed.connect(_quit_game)
+	home_content.add_child(home_quit_button)
+
+	level_complete_overlay = _create_fullscreen_overlay(canvas, "LevelComplete")
+	var complete_center := CenterContainer.new()
+	complete_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	level_complete_overlay.add_child(complete_center)
+	level_complete_menu = PanelContainer.new()
+	level_complete_menu.custom_minimum_size = Vector2(500.0, 0.0)
+	complete_center.add_child(level_complete_menu)
+	var complete_content := VBoxContainer.new()
+	complete_content.add_theme_constant_override("separation", 16)
+	level_complete_menu.add_child(complete_content)
+	level_complete_label = Label.new()
+	level_complete_label.name = "LevelCompleteMessage"
+	level_complete_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	level_complete_label.add_theme_font_size_override("font_size", 30)
+	complete_content.add_child(level_complete_label)
+	var complete_description := Label.new()
+	complete_description.text = "Your result has been saved."
+	complete_description.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	complete_content.add_child(complete_description)
+	level_complete_first_focus = _make_menu_button("Continue")
+	level_complete_first_focus.name = "ContinueButton"
+	level_complete_first_focus.pressed.connect(_continue_to_next_level)
+	complete_content.add_child(level_complete_first_focus)
+	var retry_button := _make_menu_button("Retry")
+	retry_button.name = "RetryButton"
+	retry_button.pressed.connect(_retry_level)
+	complete_content.add_child(retry_button)
+	var complete_quit_button := _make_menu_button("Quit")
+	complete_quit_button.name = "QuitButton"
+	complete_quit_button.pressed.connect(_quit_game)
+	complete_content.add_child(complete_quit_button)
+	home_overlay.visible = false
+	level_complete_overlay.visible = false
+
+
+func _create_fullscreen_overlay(parent: CanvasLayer, overlay_name: String) -> ColorRect:
+	var overlay := ColorRect.new()
+	overlay.name = overlay_name
+	overlay.color = Color(0.01, 0.015, 0.02, 0.88)
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	parent.add_child(overlay)
+	return overlay
 
 
 func _make_menu_button(button_text: String) -> Button:

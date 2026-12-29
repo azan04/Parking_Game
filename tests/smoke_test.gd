@@ -17,6 +17,7 @@ func _run_smoke_test() -> void:
 	var prototype := packed_scene.instantiate()
 	root.add_child(prototype)
 	await process_frame
+	prototype.call("_start_game")
 	var tuning := prototype.get("tuning") as VehicleTuning
 	if tuning == null:
 		_fail("The vehicle tuning resource was not assigned.")

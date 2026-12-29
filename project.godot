@@ -111,6 +111,10 @@ next_challenge={
 "deadzone": 0.2,
 "events": [Object(InputEventKey,"physical_keycode":78), Object(InputEventJoypadButton,"button_index":9)]
 }
+continue_map={
+"deadzone": 0.2,
+"events": [Object(InputEventKey,"physical_keycode":77), Object(InputEventJoypadButton,"button_index":6)]
+}
 free_roam={
 "deadzone": 0.2,
 "events": [Object(InputEventKey,"physical_keycode":70), Object(InputEventJoypadButton,"button_index":8)]

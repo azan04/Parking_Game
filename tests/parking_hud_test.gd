@@ -24,6 +24,7 @@ func _run_hud_test() -> void:
 	prototype = packed_scene.instantiate() as Node3D
 	root.add_child(prototype)
 	await physics_frame
+	prototype.call("_start_game")
 	original_steer_bindings.assign(InputMap.action_get_events("steer_left"))
 
 	var viewports: Array = prototype.get("auxiliary_viewports")

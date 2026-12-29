@@ -2,8 +2,14 @@ extends Node3D
 
 const GEARS: Array[String] = ["P", "R", "N", "D"]
 const CAMERA_NAMES: Array[String] = ["CHASE", "COCKPIT", "TOP-DOWN"]
+const PROGRESS_PATH: String = "user://parking_progress.cfg"
 
 @export var tuning: VehicleTuning
+
+@export_group("Parking Challenges")
+@export var parking_alignment_tolerance_degrees: float = 12.0
+@export var parking_stop_speed_mps: float = 0.15
+@export var parking_stop_angular_speed: float = 0.12
 
 var vehicle: VehicleBody3D
 var front_left: VehicleWheel3D
@@ -16,6 +22,11 @@ var camera: Camera3D
 var camera_collision_shape: SphereShape3D
 var speed_label: Label
 var debug_label: Label
+var challenge_label: Label
+var collision_label: Label
+var collision_marker: MeshInstance3D
+var collision_timer: Timer
+var bay_highlights: Array[MeshInstance3D] = []
 var gear_index: int = 0
 var camera_index: int = 0
 var smoothed_steering_input: float = 0.0
@@ -27,13 +38,24 @@ var wheel_spin: float = 0.0
 var debug_overlay_visible: bool = false
 var last_local_velocity: Vector3 = Vector3.ZERO
 var local_acceleration: Vector3 = Vector3.ZERO
+var challenges: Array[Dictionary] = []
+var challenge_index: int = 0
+var challenge_active: bool = true
+var challenge_completed: bool = false
+var completed_challenges: Dictionary = {}
+var last_collision_text: String = ""
 
 
 func _ready() -> void:
-	_build_test_ground()
+	_load_progress()
+	_define_challenges()
+	_build_parking_garage()
+	_build_challenge_bays()
 	_build_vehicle()
 	_build_camera()
 	_build_hud()
+	_setup_collision_feedback()
+	_start_challenge(challenge_index)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_update_camera(1.0)
 
@@ -48,6 +70,18 @@ func _process(delta: float) -> void:
 	if Input.is_action_just_pressed("toggle_debug"):
 		debug_overlay_visible = not debug_overlay_visible
 		debug_label.visible = debug_overlay_visible
+	if Input.is_action_just_pressed("restart_challenge"):
+		_restart_challenge()
+	if Input.is_action_just_pressed("next_challenge"):
+		_next_challenge()
+	if Input.is_action_just_pressed("free_roam"):
+		_enter_free_roam()
+	if Input.is_action_just_pressed("challenge_forward"):
+		_start_challenge(0)
+	if Input.is_action_just_pressed("challenge_reverse"):
+		_start_challenge(1)
+	if Input.is_action_just_pressed("challenge_parallel"):
+		_start_challenge(2)
 	if Input.is_action_just_pressed("capture_mouse"):
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if Input.is_action_just_pressed("ui_cancel"):
@@ -78,6 +112,7 @@ func _physics_process(delta: float) -> void:
 	_apply_ackermann(curved_steering * max_angle)
 	_update_tire_grip(delta)
 	_apply_drive_controls(forward_speed)
+	_check_parking_success()
 
 
 func _apply_drive_controls(forward_speed: float) -> void:
@@ -256,12 +291,19 @@ func _update_hud() -> void:
 	if vehicle != null:
 		speed_kph = vehicle.linear_velocity.length() * 3.6
 	var mouse_hint := "Mouse visible: click to capture" if Input.mouse_mode == Input.MOUSE_MODE_VISIBLE else "Mouse captured: Esc to release"
-	speed_label.text = "PARKING GROUND  |  %s  |  %05.1f km/h  |  %s\nWASD / Left stick: steer & drive    Space / A: handbrake    Q/E / LB/RB: gear\nC / Y: camera    Right stick / mouse: look    F3: debug    %s" % [
+	speed_label.text = "MULTI-STOREY PARKING  |  %s  |  %05.1f km/h  |  %s\nWASD / Left stick: steer & drive    Space / A: handbrake    Q/E / LB/RB: gear\n1/2/3: challenges    R: restart    N: next    F: free roam    C / Y: camera    F3: debug    %s" % [
 		GEARS[gear_index],
 		speed_kph,
 		CAMERA_NAMES[camera_index],
 		mouse_hint
 	]
+	if challenge_active and not challenge_completed:
+		challenge_label.text = "%s  |  Park fully inside, align, stop, then select P." % String(challenges[challenge_index]["name"])
+	elif challenge_completed:
+		challenge_label.text = "%s  |  PARKED SUCCESSFULLY - progress saved." % String(challenges[challenge_index]["name"])
+	else:
+		challenge_label.text = "FREE ROAM  |  No timer. Choose a challenge whenever you like."
+	collision_label.text = last_collision_text
 	debug_label.text = "DEBUG  |  local accel: %.2f / %.2f m/s^2  |  steer: %.2f  throttle: %.2f  brake: %.2f\nTyre slip FL/FR/RL/RR: %.2f / %.2f / %.2f / %.2f" % [
 		local_acceleration.z,
 		local_acceleration.x,
@@ -284,38 +326,284 @@ func _animate_wheels(delta: float) -> void:
 		visual.rotation.x = wheel_spin
 
 
-func _build_test_ground() -> void:
+func _define_challenges() -> void:
+	challenges = [
+		{
+			"name": "FORWARD PARK",
+			"center": Vector3(-10.0, 0.0, -13.0),
+			"yaw": 0.0,
+			"width": 3.2,
+			"depth": 6.2,
+			"spawn": Vector3(-10.0, 1.0, -22.0),
+			"spawn_yaw": 0.0
+		},
+		{
+			"name": "REVERSE PARK",
+			"center": Vector3(-3.0, 0.0, -13.0),
+			"yaw": 0.0,
+			"width": 3.2,
+			"depth": 6.2,
+			"spawn": Vector3(-3.0, 1.0, -5.0),
+			"spawn_yaw": 0.0
+		},
+		{
+			"name": "PARALLEL PARK",
+			"center": Vector3(13.0, 0.0, 12.0),
+			"yaw": PI * 0.5,
+			"width": 3.3,
+			"depth": 6.4,
+			"spawn": Vector3(3.0, 1.0, 12.0),
+			"spawn_yaw": PI * 0.5
+		}
+	]
+
+
+func _load_progress() -> void:
+	if not FileAccess.file_exists(PROGRESS_PATH):
+		return
+	var progress := ConfigFile.new()
+	var result := progress.load(PROGRESS_PATH)
+	if result != OK:
+		push_error("Could not load parking progress: %s" % error_string(result))
+		return
+	challenge_index = clampi(int(progress.get_value("parking", "challenge_index", 0)), 0, 2)
+	var saved_completions: Variant = progress.get_value("parking", "completed", {})
+	if saved_completions is Dictionary:
+		completed_challenges = saved_completions
+
+
+func _save_progress() -> void:
+	var progress := ConfigFile.new()
+	progress.set_value("parking", "challenge_index", challenge_index)
+	progress.set_value("parking", "completed", completed_challenges)
+	var result := progress.save(PROGRESS_PATH)
+	if result != OK:
+		push_error("Could not save parking progress: %s" % error_string(result))
+
+
+func _start_challenge(index: int, reset_vehicle: bool = true) -> void:
+	if challenges.is_empty():
+		return
+	challenge_index = posmod(index, challenges.size())
+	challenge_active = true
+	challenge_completed = false
+	for bay_index in range(bay_highlights.size()):
+		bay_highlights[bay_index].visible = bay_index == challenge_index
+	gear_index = 0
+	if reset_vehicle and vehicle != null:
+		var challenge := challenges[challenge_index]
+		vehicle.global_position = challenge["spawn"]
+		vehicle.global_rotation = Vector3(0.0, challenge["spawn_yaw"], 0.0)
+		vehicle.linear_velocity = Vector3.ZERO
+		vehicle.angular_velocity = Vector3.ZERO
+		smoothed_steering_input = 0.0
+		smoothed_throttle_input = 0.0
+		smoothed_brake_input = 0.0
+	_save_progress()
+
+
+func _restart_challenge() -> void:
+	if challenge_active:
+		_start_challenge(challenge_index)
+	else:
+		_enter_free_roam()
+
+
+func _next_challenge() -> void:
+	_start_challenge((challenge_index + 1) % challenges.size())
+
+
+func _enter_free_roam() -> void:
+	challenge_active = false
+	challenge_completed = false
+	gear_index = 0
+	vehicle.global_position = Vector3(0.0, 1.0, 2.0)
+	vehicle.global_rotation = Vector3.ZERO
+	vehicle.linear_velocity = Vector3.ZERO
+	vehicle.angular_velocity = Vector3.ZERO
+	smoothed_steering_input = 0.0
+	smoothed_throttle_input = 0.0
+	smoothed_brake_input = 0.0
+	_save_progress()
+
+
+func _check_parking_success() -> void:
+	if not challenge_active or challenge_completed or gear_index != 0:
+		return
+	if vehicle.linear_velocity.length() > parking_stop_speed_mps:
+		return
+	if vehicle.angular_velocity.length() > parking_stop_angular_speed:
+		return
+	var challenge := challenges[challenge_index]
+	var target_yaw: float = challenge["yaw"]
+	var yaw_error := absf(wrapf(vehicle.global_rotation.y - target_yaw, -PI, PI))
+	if yaw_error > deg_to_rad(parking_alignment_tolerance_degrees):
+		return
+	var bay_transform := Transform3D(Basis(Vector3.UP, target_yaw), challenge["center"])
+	var bay_local := bay_transform.affine_inverse()
+	var half_width: float = float(challenge["width"]) * 0.5
+	var half_depth: float = float(challenge["depth"]) * 0.5
+	for corner_x in [-0.93, 0.93]:
+		for corner_z in [-2.15, 2.15]:
+			var corner := bay_local * (vehicle.global_transform * Vector3(corner_x, 0.0, corner_z))
+			if absf(corner.x) > half_width or absf(corner.z) > half_depth:
+				return
+	challenge_completed = true
+	completed_challenges[str(challenge_index)] = true
+	_save_progress()
+
+
+func _setup_collision_feedback() -> void:
+	vehicle.contact_monitor = true
+	vehicle.max_contacts_reported = 8
+	vehicle.body_entered.connect(_on_vehicle_body_entered)
+	collision_timer = Timer.new()
+	collision_timer.one_shot = true
+	collision_timer.wait_time = 5.0
+	collision_timer.timeout.connect(_clear_collision_feedback)
+	add_child(collision_timer)
+	collision_marker = MeshInstance3D.new()
+	collision_marker.name = "CollisionLocation"
+	var marker_mesh := SphereMesh.new()
+	marker_mesh.radius = 0.22
+	marker_mesh.height = 0.44
+	collision_marker.mesh = marker_mesh
+	var marker_material := _make_material(Color(1.0, 0.08, 0.025), 0.3)
+	marker_material.emission_enabled = true
+	marker_material.emission = Color(1.0, 0.035, 0.01)
+	collision_marker.material_override = marker_material
+	collision_marker.visible = false
+	add_child(collision_marker)
+
+
+func _on_vehicle_body_entered(other_body: Node3D) -> void:
+	var impact_position := (vehicle.global_position + other_body.global_position) * 0.5
+	collision_marker.global_position = impact_position
+	collision_marker.visible = true
+	last_collision_text = "COLLISION: %s at (%.1f, %.1f, %.1f)" % [
+		other_body.name,
+		impact_position.x,
+		impact_position.y,
+		impact_position.z
+	]
+	collision_timer.start()
+
+
+func _clear_collision_feedback() -> void:
+	collision_marker.visible = false
+	last_collision_text = ""
+
+
+func _build_parking_garage() -> void:
 	var light := DirectionalLight3D.new()
-	light.rotation_degrees = Vector3(-52.0, -28.0, 0.0)
-	light.light_energy = 1.25
+	light.rotation_degrees = Vector3(-54.0, -32.0, 0.0)
+	light.light_energy = 1.1
 	light.shadow_enabled = true
 	add_child(light)
 
-	var ground := StaticBody3D.new()
-	ground.name = "TestGround"
-	add_child(ground)
-	_add_box_visual(ground, "Concrete", Vector3(120.0, 0.4, 120.0), Vector3(0.0, -0.2, 0.0), Color(0.28, 0.32, 0.34))
-	var ground_collision := CollisionShape3D.new()
-	var ground_shape := BoxShape3D.new()
-	ground_shape.size = Vector3(120.0, 0.4, 120.0)
-	ground_collision.shape = ground_shape
-	ground_collision.position.y = -0.2
-	ground.add_child(ground_collision)
+	_add_static_box(self, "LowerLevelSlab", Vector3(56.0, 0.4, 64.0), Vector3(0.0, -0.2, 0.0), Color(0.25, 0.28, 0.29))
+	for wall_x in [-28.0, 28.0]:
+		_add_static_box(self, "PerimeterWall", Vector3(0.5, 4.8, 64.0), Vector3(wall_x, 2.2, 0.0), Color(0.38, 0.40, 0.40))
+	for wall_z in [-32.0, 32.0]:
+		_add_static_box(self, "PerimeterWall", Vector3(56.0, 4.8, 0.5), Vector3(0.0, 2.2, wall_z), Color(0.38, 0.40, 0.40))
 
-	var marking_color := Color(0.88, 0.87, 0.76)
-	for index in range(9):
-		var x := -12.0 + float(index) * 3.0
-		_add_box_visual(self, "ParkingBayLine", Vector3(0.12, 0.025, 6.0), Vector3(x, 0.015, -11.0), marking_color)
-	_add_box_visual(self, "ParkingBayBackLine", Vector3(24.0, 0.025, 0.12), Vector3(0.0, 0.015, -8.0), marking_color)
-	_add_box_visual(self, "ParkingBayFrontLine", Vector3(24.0, 0.025, 0.12), Vector3(0.0, 0.015, -14.0), marking_color)
+	_add_static_box(self, "UpperLevelSlab", Vector3(54.0, 0.45, 14.0), Vector3(0.0, 5.85, 24.5), Color(0.30, 0.32, 0.32))
+	_add_static_box(self, "UpperLevelFrontWall", Vector3(37.0, 1.4, 0.3), Vector3(-8.5, 6.6, 17.4), Color(0.40, 0.42, 0.42))
+	_add_static_box(self, "UpperLevelFrontWall", Vector3(4.0, 1.4, 0.3), Vector3(26.0, 6.6, 17.4), Color(0.40, 0.42, 0.42))
+	_add_static_box(self, "UpperLevelSideWall", Vector3(0.3, 1.4, 14.0), Vector3(-27.0, 6.6, 24.5), Color(0.40, 0.42, 0.42))
+	for ramp_x in [16.0, 22.0]:
+		_add_static_box(self, "AccessRamp", Vector3(5.5, 0.38, 18.0), Vector3(ramp_x, 2.92, 8.5), Color(0.32, 0.34, 0.34), Vector3(-19.0, 0.0, 0.0))
+		var ramp_markings := Node3D.new()
+		ramp_markings.name = "RampMarkings"
+		ramp_markings.position = Vector3(ramp_x, 2.92, 8.5)
+		ramp_markings.rotation_degrees.x = -19.0
+		add_child(ramp_markings)
+		_add_box_visual(ramp_markings, "RampLaneMarking", Vector3(0.10, 0.025, 17.0), Vector3.ZERO, Color(0.95, 0.88, 0.61))
+		for side in [-1.0, 1.0]:
+			_add_static_box(self, "RampKerb", Vector3(0.28, 0.65, 18.0), Vector3(ramp_x + side * 2.8, 3.15, 8.5), Color(0.67, 0.65, 0.58), Vector3(-19.0, 0.0, 0.0))
 
-	for lane_x in [-5.0, 5.0]:
-		_add_box_visual(self, "SlalomLaneMarking", Vector3(0.12, 0.025, 28.0), Vector3(lane_x, 0.016, 12.0), Color(0.93, 0.91, 0.82))
-	for index in range(7):
-		var cone_z := -1.0 + float(index) * 4.0
-		var cone_x := -3.2 if index % 2 == 0 else 3.2
-		_add_cone(Vector3(cone_x, 0.0, cone_z))
-	_add_box_visual(self, "PadCenterLine", Vector3(0.08, 0.025, 42.0), Vector3(0.0, 0.018, 13.0), Color(0.91, 0.75, 0.23))
+	for column_x in [-24.0, -16.0]:
+		for column_z in [-25.0, -3.0, 7.0, 14.0]:
+			_add_static_box(self, "SupportPillar", Vector3(0.65, 6.0, 0.65), Vector3(column_x, 2.8, column_z), Color(0.52, 0.53, 0.52))
+	_add_static_box(self, "AisleKerb", Vector3(0.28, 0.22, 32.0), Vector3(-18.0, 0.11, -16.0), Color(0.78, 0.74, 0.62))
+	_add_static_box(self, "AisleKerb", Vector3(0.28, 0.22, 32.0), Vector3(18.0, 0.11, -16.0), Color(0.78, 0.74, 0.62))
+
+	_add_box_visual(self, "LowerLevelLaneMarking", Vector3(0.10, 0.025, 44.0), Vector3(0.0, 0.018, 0.0), Color(0.91, 0.75, 0.23))
+	_add_static_box(self, "UpperLevelKerb", Vector3(54.0, 0.22, 0.25), Vector3(0.0, 6.2, 31.7), Color(0.78, 0.74, 0.62))
+
+	for parked_position in [
+		Vector3(-18.0, 0.0, -27.0), Vector3(-9.0, 0.0, -27.0),
+		Vector3(-17.0, 0.0, 3.0), Vector3(23.0, 0.0, -18.0),
+		Vector3(13.0, 0.0, 7.8), Vector3(13.0, 0.0, 16.2),
+		Vector3(-17.0, 6.075, 22.0), Vector3(-8.0, 6.075, 27.0),
+		Vector3(1.0, 6.075, 22.0), Vector3(10.0, 6.075, 27.0)
+	]:
+		_add_parked_car(parked_position, 0.0 if parked_position.z < 0.0 else PI * 0.5)
+
+
+func _build_challenge_bays() -> void:
+	for index in range(challenges.size()):
+		var challenge := challenges[index]
+		_add_parking_bay(
+			String(challenge["name"]),
+			challenge["center"],
+			float(challenge["yaw"]),
+			float(challenge["width"]),
+			float(challenge["depth"]),
+			index == challenge_index
+		)
+
+
+func _add_parking_bay(bay_name: String, center: Vector3, yaw: float, width: float, depth: float, active: bool) -> void:
+	var bay := Node3D.new()
+	bay.name = bay_name.replace(" ", "")
+	bay.position = center
+	bay.rotation.y = yaw
+	add_child(bay)
+	var line_color := Color(1.0, 0.76, 0.20) if active else Color(0.88, 0.87, 0.76)
+	_add_box_visual(bay, "BaySide", Vector3(0.10, 0.035, depth), Vector3(-width * 0.5, 0.025, 0.0), line_color)
+	_add_box_visual(bay, "BaySide", Vector3(0.10, 0.035, depth), Vector3(width * 0.5, 0.025, 0.0), line_color)
+	_add_box_visual(bay, "BayEnd", Vector3(width, 0.035, 0.10), Vector3(0.0, 0.025, -depth * 0.5), line_color)
+	var highlight := _add_box_visual(bay, "ActiveBayHighlight", Vector3(width - 0.2, 0.015, depth - 0.2), Vector3(0.0, 0.012, 0.0), Color(0.98, 0.69, 0.12, 0.22))
+	var highlight_material := highlight.material_override as StandardMaterial3D
+	highlight_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	highlight.visible = active
+	bay_highlights.append(highlight)
+
+
+func _add_static_box(parent: Node3D, object_name: String, size: Vector3, object_position: Vector3, color: Color, rotation_degrees: Vector3 = Vector3.ZERO) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = object_name
+	if object_name == "AccessRamp":
+		body.add_to_group("garage_access_ramps")
+	elif object_name == "SupportPillar":
+		body.add_to_group("garage_support_pillars")
+	body.position = object_position
+	body.rotation_degrees = rotation_degrees
+	parent.add_child(body)
+	_add_box_visual(body, "PlaceholderMesh", size, Vector3.ZERO, color)
+	var collision := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = size
+	collision.shape = shape
+	body.add_child(collision)
+	return body
+
+
+func _add_parked_car(car_position: Vector3, yaw: float) -> void:
+	var parked_car := StaticBody3D.new()
+	parked_car.name = "ParkedPlaceholderCar"
+	parked_car.position = car_position
+	parked_car.rotation.y = yaw
+	add_child(parked_car)
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(1.9, 1.25, 4.4)
+	var collision := CollisionShape3D.new()
+	collision.shape = shape
+	collision.position.y = 0.68
+	parked_car.add_child(collision)
+	_add_box_visual(parked_car, "ParkedBody", Vector3(1.9, 0.72, 4.4), Vector3(0.0, 0.55, 0.0), Color(0.32, 0.43, 0.49))
+	_add_box_visual(parked_car, "ParkedCabin", Vector3(1.52, 0.62, 2.15), Vector3(0.0, 1.16, -0.08), Color(0.18, 0.23, 0.26))
 
 
 func _build_vehicle() -> void:
@@ -402,17 +690,55 @@ func _build_hud() -> void:
 	var canvas := CanvasLayer.new()
 	canvas.name = "HUD"
 	add_child(canvas)
+	var backdrop := ColorRect.new()
+	backdrop.position = Vector2(12.0, 10.0)
+	backdrop.size = Vector2(1180.0, 270.0)
+	backdrop.color = Color(0.035, 0.045, 0.055, 0.76)
+	canvas.add_child(backdrop)
 	speed_label = Label.new()
 	speed_label.position = Vector2(24.0, 18.0)
-	speed_label.add_theme_font_size_override("font_size", 21)
+	speed_label.size = Vector2(1120.0, 92.0)
+	speed_label.add_theme_font_size_override("font_size", 17)
 	speed_label.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
 	speed_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.04, 0.9))
 	speed_label.add_theme_constant_override("shadow_offset_x", 2)
 	speed_label.add_theme_constant_override("shadow_offset_y", 2)
 	canvas.add_child(speed_label)
+	challenge_label = Label.new()
+	challenge_label.name = "ChallengeStatus"
+	challenge_label.position = Vector2(24.0, 116.0)
+	challenge_label.size = Vector2(1120.0, 28.0)
+	challenge_label.add_theme_font_size_override("font_size", 17)
+	challenge_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.37))
+	canvas.add_child(challenge_label)
+	var buttons := HBoxContainer.new()
+	buttons.name = "ChallengeButtons"
+	buttons.position = Vector2(22.0, 151.0)
+	buttons.size = Vector2(1120.0, 40.0)
+	buttons.add_theme_constant_override("separation", 8)
+	canvas.add_child(buttons)
+	var forward_button := _add_hud_button(buttons, "Forward (1)")
+	forward_button.pressed.connect(_start_challenge.bind(0))
+	var reverse_button := _add_hud_button(buttons, "Reverse (2)")
+	reverse_button.pressed.connect(_start_challenge.bind(1))
+	var parallel_button := _add_hud_button(buttons, "Parallel (3)")
+	parallel_button.pressed.connect(_start_challenge.bind(2))
+	var restart_button := _add_hud_button(buttons, "Restart (R)")
+	restart_button.pressed.connect(_restart_challenge)
+	var next_button := _add_hud_button(buttons, "Next (N)")
+	next_button.pressed.connect(_next_challenge)
+	var roam_button := _add_hud_button(buttons, "Free roam (F)")
+	roam_button.pressed.connect(_enter_free_roam)
+	collision_label = Label.new()
+	collision_label.name = "CollisionLocation"
+	collision_label.position = Vector2(24.0, 198.0)
+	collision_label.size = Vector2(1120.0, 26.0)
+	collision_label.add_theme_font_size_override("font_size", 15)
+	collision_label.add_theme_color_override("font_color", Color(1.0, 0.36, 0.28))
+	canvas.add_child(collision_label)
 	debug_label = Label.new()
 	debug_label.name = "DebugOverlay"
-	debug_label.position = Vector2(24.0, 98.0)
+	debug_label.position = Vector2(24.0, 230.0)
 	debug_label.add_theme_font_size_override("font_size", 16)
 	debug_label.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0))
 	debug_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.04, 0.9))
@@ -420,6 +746,15 @@ func _build_hud() -> void:
 	debug_label.add_theme_constant_override("shadow_offset_y", 2)
 	debug_label.visible = false
 	canvas.add_child(debug_label)
+
+
+func _add_hud_button(parent: HBoxContainer, button_text: String) -> Button:
+	var button := Button.new()
+	button.text = button_text
+	button.custom_minimum_size = Vector2(142.0, 36.0)
+	button.add_theme_font_size_override("font_size", 13)
+	parent.add_child(button)
+	return button
 
 
 func _add_box_visual(parent: Node3D, object_name: String, size: Vector3, object_position: Vector3, color: Color) -> MeshInstance3D:

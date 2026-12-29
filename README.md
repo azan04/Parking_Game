@@ -24,7 +24,7 @@ A Godot 4.8 parking game using `VehicleBody3D` and Jolt physics. The compact two
 | Shift down / up | Q / E | LB / RB |
 | Look | Captured mouse | Right stick |
 | Change camera | C | Y |
-| Capture / release mouse | Left click / Esc | — |
+| Capture mouse / pause | Left click / Esc | B pauses / resumes |
 
 ## Parking challenges
 
@@ -36,7 +36,9 @@ Gears step in order **P → R → N → D** with E / RB; Q / LB steps the other 
 
 Press **F3** to toggle the debug overlay, which displays local acceleration, shaped driver inputs, and per-wheel tyre grip. Vehicle, steering, input, and camera tuning is centralized in [vehicle_tuning.tres](./vehicle_tuning.tres); edit its exported fields in the Godot Inspector. Controller deadzones are applied there before response curves and pedal/steering smoothing. Grip transfer is a lightweight approximation driven by measured longitudinal and lateral acceleration.
 
-The **C / Y** camera cycle selects chase, cockpit, and top-down views. Mouse look is active while the mouse is captured, and the right stick controls look in every view. Camera movement uses a swept collision volume so the view stays in front of walls and other physics geometry.
+The **C / Y** camera cycle selects chase, cockpit, and top-down views. Mouse look is active while the mouse is captured, and the right stick controls look in every view. Camera movement uses a swept collision volume so the view stays in front of walls and other physics geometry. Low-resolution left/right mirror feeds stay visible on the HUD; the rear camera appears while Reverse is selected. Parking sensors beep when an obstacle is close in Drive or Reverse, with faster beeps as the distance closes.
+
+Press **Esc** or controller **B** to pause. The pause menu and settings work with mouse clicks or controller focus navigation. Settings include master volume, mouse-look sensitivity, impact vibration, and control rebinding for keyboard keys, mouse buttons, controller buttons, and analog axes. Rebindings and settings are saved in `user://parking_settings.cfg`; resume restores mouse capture if it was active before pausing. The vibration setting applies to supported connected controllers.
 
 ## Smoke test
 
@@ -44,9 +46,11 @@ Run the headless behavior checks from the same project folder:
 
 ```powershell
 .\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/smoke_test.gd
+.\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/parking_hud_test.gd
+.\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/parking_challenge_test.gd
 ```
 
-The test checks Jolt configuration, the assigned tuning resource, debug overlay toggle, pedal deadzone, acceleration load transfer, gear changes, Ackermann steering, throttle and engine braking, service/parking/hand brakes, D/R creep, neutral behavior, camera cycling and look input, and camera collision.
+The tests cover vehicle behavior, HUD camera feeds, pause/settings menus, parking sensors and beeps, persistent control rebinding, garage challenges, and saved challenge progress.
 
 ## Manual test
 
@@ -59,3 +63,5 @@ The test checks Jolt configuration, the assigned tuning resource, debug overlay 
 7. Restart the game and confirm completed challenges remain recorded. There is no countdown timer.
 8. Cycle chase, cockpit, and top-down cameras with C or controller Y. Click to capture the mouse for camera look, and press Esc to release it.
 9. With a controller connected, repeat using the analog triggers and sticks and the listed LB/RB/A/Y buttons. Press F3 to check the debug overlay.
+10. Pause with Esc or controller B, navigate to Settings using both mouse and controller, adjust volume/sensitivity, toggle vibration, and rebind a keyboard, mouse, controller-button, and analog-axis input.
+11. Drive close to a wall in D and R to check the proximity beeps and confirm the reverse camera appears only in R. Cause a collision with a controller connected and confirm impact vibration can be toggled in Settings.

@@ -62,3 +62,16 @@ class_name VehicleTuning
 @export var stick_look_speed: float
 @export var camera_collision_radius: float
 @export var camera_collision_margin: float
+
+@export_group("Parking Assistance")
+@export var mirror_viewport_size: Vector2i
+@export var mirror_refresh_interval_s: float
+@export var proximity_sensor_range_m: float
+@export var proximity_alert_distance_m: float
+@export var proximity_beep_near_interval_s: float
+@export var proximity_beep_far_interval_s: float
+@export var proximity_beep_frequency_hz: float
+@export var collision_rumble_weak_motor: float
+@export var collision_rumble_strong_motor: float
+@export var collision_rumble_duration_s: float
+@export var collision_rumble_min_speed_mps: float

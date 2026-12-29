@@ -3,6 +3,14 @@ extends Node3D
 const GEARS: Array[String] = ["P", "R", "N", "D"]
 const CAMERA_NAMES: Array[String] = ["CHASE", "COCKPIT", "TOP-DOWN"]
 const PROGRESS_PATH: String = "user://parking_progress.cfg"
+const SETTINGS_PATH: String = "user://parking_settings.cfg"
+const REBIND_ACTIONS: Array[String] = [
+	"throttle", "brake", "steer_left", "steer_right", "handbrake",
+	"shift_down", "shift_up", "change_camera", "pause_menu", "restart_challenge",
+	"next_challenge", "free_roam", "challenge_forward", "challenge_reverse",
+	"challenge_parallel", "toggle_debug", "capture_mouse", "look_left",
+	"look_right", "look_up", "look_down"
+]
 
 @export var tuning: VehicleTuning
 
@@ -20,13 +28,34 @@ var wheels: Array[VehicleWheel3D] = []
 var wheel_visuals: Array[MeshInstance3D] = []
 var camera: Camera3D
 var camera_collision_shape: SphereShape3D
+var auxiliary_viewports: Array[SubViewport] = []
+var auxiliary_cameras: Array[Camera3D] = []
+var auxiliary_views: Array[TextureRect] = []
+var auxiliary_labels: Array[Label] = []
 var speed_label: Label
 var debug_label: Label
 var challenge_label: Label
 var collision_label: Label
+var assistance_label: Label
 var collision_marker: MeshInstance3D
 var collision_timer: Timer
+var proximity_beep_player: AudioStreamPlayer
 var bay_highlights: Array[MeshInstance3D] = []
+var pause_menu: Control
+var settings_menu: Control
+var settings_overlay: ColorRect
+var rebind_status_label: Label
+var pause_first_focus: Control
+var settings_first_focus: Control
+var rebind_buttons: Dictionary = {}
+var rebind_action: String = ""
+var proximity_distance_m: float = -1.0
+var proximity_beep_timer: float = 0.0
+var auxiliary_viewport_timer: float = 0.0
+var rumble_enabled: bool = true
+var mouse_sensitivity_scale: float = 1.0
+var master_volume: float = 1.0
+var mouse_was_captured_before_pause: bool = false
 var gear_index: int = 0
 var camera_index: int = 0
 var smoothed_steering_input: float = 0.0
@@ -47,20 +76,35 @@ var last_collision_text: String = ""
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	_load_progress()
+	_load_settings()
 	_define_challenges()
 	_build_parking_garage()
 	_build_challenge_bays()
 	_build_vehicle()
 	_build_camera()
 	_build_hud()
+	_build_menus()
+	_build_proximity_audio()
 	_setup_collision_feedback()
 	_start_challenge(challenge_index)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_update_camera(1.0)
+	_update_auxiliary_cameras()
 
 
 func _process(delta: float) -> void:
+	if get_tree().paused:
+		if Input.is_action_just_pressed("pause_menu") or Input.is_action_just_pressed("ui_cancel"):
+			if settings_menu.visible:
+				_close_settings_menu()
+			else:
+				_toggle_pause_menu()
+		return
+	if Input.is_action_just_pressed("pause_menu"):
+		_toggle_pause_menu()
+		return
 	if Input.is_action_just_pressed("shift_up"):
 		gear_index = mini(gear_index + 1, GEARS.size() - 1)
 	if Input.is_action_just_pressed("shift_down"):
@@ -84,17 +128,20 @@ func _process(delta: float) -> void:
 		_start_challenge(2)
 	if Input.is_action_just_pressed("capture_mouse"):
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	if Input.is_action_just_pressed("ui_cancel"):
+	if Input.is_action_just_pressed("ui_cancel") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 	_read_controller_look(delta)
 	_update_camera(delta)
+	_update_auxiliary_cameras()
+	_update_auxiliary_viewports(delta)
+	_update_proximity_assistance(delta)
 	_update_hud()
 	_animate_wheels(delta)
 
 
 func _physics_process(delta: float) -> void:
-	if vehicle == null:
+	if vehicle == null or get_tree().paused:
 		return
 
 	var steering_axis := _get_signed_input("steer_left", "steer_right", tuning.steering_deadzone)
@@ -221,9 +268,20 @@ func _read_controller_look(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if not rebind_action.is_empty():
+		if event.is_action_pressed("pause_menu"):
+			rebind_action = ""
+			rebind_status_label.text = "Rebinding cancelled."
+			get_viewport().set_input_as_handled()
+			return
+		if _is_rebindable_event(event):
+			_apply_rebind(rebind_action, event)
+			rebind_action = ""
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		camera_yaw = wrapf(camera_yaw - event.relative.x * tuning.mouse_sensitivity, -PI, PI)
-		camera_pitch = clampf(camera_pitch - event.relative.y * tuning.mouse_sensitivity, -0.45, 0.45)
+		camera_yaw = wrapf(camera_yaw - event.relative.x * tuning.mouse_sensitivity * mouse_sensitivity_scale, -PI, PI)
+		camera_pitch = clampf(camera_pitch - event.relative.y * tuning.mouse_sensitivity * mouse_sensitivity_scale, -0.45, 0.45)
 
 
 func _update_camera(delta: float) -> void:
@@ -267,6 +325,75 @@ func _update_camera(delta: float) -> void:
 	camera.look_at(look_target, up_direction)
 
 
+func _update_auxiliary_cameras() -> void:
+	if vehicle == null or auxiliary_cameras.size() != 3:
+		return
+	var mirror_left := vehicle.to_global(Vector3(-1.03, 0.82, 0.55))
+	var mirror_right := vehicle.to_global(Vector3(1.03, 0.82, 0.55))
+	var rear_camera := vehicle.to_global(Vector3(0.0, 1.16, -2.12))
+	var reverse_active := gear_index == 1
+	auxiliary_views[2].visible = reverse_active
+	auxiliary_labels[2].visible = reverse_active
+	auxiliary_cameras[0].global_position = mirror_left
+	auxiliary_cameras[0].look_at(mirror_left - vehicle.global_basis.z * 11.0 - vehicle.global_basis.x * 2.0, Vector3.UP)
+	auxiliary_cameras[1].global_position = mirror_right
+	auxiliary_cameras[1].look_at(mirror_right - vehicle.global_basis.z * 11.0 + vehicle.global_basis.x * 2.0, Vector3.UP)
+	auxiliary_cameras[2].global_position = rear_camera
+	auxiliary_cameras[2].look_at(rear_camera - vehicle.global_basis.z * 14.0, Vector3.UP)
+
+
+func _update_auxiliary_viewports(delta: float) -> void:
+	auxiliary_viewport_timer += delta
+	if auxiliary_viewport_timer < tuning.mirror_refresh_interval_s:
+		return
+	auxiliary_viewport_timer = 0.0
+	for index in range(auxiliary_viewports.size()):
+		var should_render := index < 2 or gear_index == 1
+		auxiliary_viewports[index].render_target_update_mode = (
+			SubViewport.UPDATE_ONCE if should_render else SubViewport.UPDATE_DISABLED
+		)
+
+
+func _update_proximity_assistance(delta: float) -> void:
+	proximity_distance_m = -1.0
+	var sensor_direction := 0.0
+	if gear_index == 1:
+		sensor_direction = -1.0
+	elif gear_index == 3:
+		sensor_direction = 1.0
+	if sensor_direction == 0.0:
+		proximity_beep_timer = 0.0
+		return
+
+	var space_state := get_world_3d().direct_space_state
+	for lateral_offset in [-0.62, 0.0, 0.62]:
+		var origin := vehicle.to_global(Vector3(lateral_offset, 0.28, sensor_direction * 2.2))
+		var destination := origin + vehicle.global_basis.z * sensor_direction * tuning.proximity_sensor_range_m
+		var query := PhysicsRayQueryParameters3D.create(origin, destination)
+		query.exclude = [vehicle.get_rid()]
+		var result := space_state.intersect_ray(query)
+		if not result.is_empty():
+			var obstacle_position: Vector3 = result["position"]
+			var measured_distance := origin.distance_to(obstacle_position)
+			if proximity_distance_m < 0.0 or measured_distance < proximity_distance_m:
+				proximity_distance_m = measured_distance
+
+	if proximity_distance_m < 0.0 or proximity_distance_m > tuning.proximity_alert_distance_m:
+		proximity_beep_timer = 0.0
+		return
+
+	var danger_ratio := 1.0 - clampf(proximity_distance_m / tuning.proximity_alert_distance_m, 0.0, 1.0)
+	var beep_interval := lerpf(
+		tuning.proximity_beep_far_interval_s,
+		tuning.proximity_beep_near_interval_s,
+		danger_ratio
+	)
+	proximity_beep_timer += delta
+	if proximity_beep_timer >= beep_interval:
+		proximity_beep_timer = 0.0
+		proximity_beep_player.play()
+
+
 func _resolve_camera_collision(focus_position: Vector3, desired_position: Vector3) -> Vector3:
 	var motion := desired_position - focus_position
 	if motion.is_zero_approx():
@@ -304,6 +431,12 @@ func _update_hud() -> void:
 	else:
 		challenge_label.text = "FREE ROAM  |  No timer. Choose a challenge whenever you like."
 	collision_label.text = last_collision_text
+	if proximity_distance_m >= 0.0 and proximity_distance_m <= tuning.proximity_alert_distance_m:
+		assistance_label.text = "PARKING SENSOR  |  %.1f m" % proximity_distance_m
+		assistance_label.add_theme_color_override("font_color", Color(1.0, 0.38, 0.24) if proximity_distance_m < 0.8 else Color(1.0, 0.82, 0.30))
+	else:
+		assistance_label.text = "PARKING SENSORS  |  ACTIVE IN D / R"
+		assistance_label.add_theme_color_override("font_color", Color(0.76, 0.89, 0.91))
 	debug_label.text = "DEBUG  |  local accel: %.2f / %.2f m/s^2  |  steer: %.2f  throttle: %.2f  brake: %.2f\nTyre slip FL/FR/RL/RR: %.2f / %.2f / %.2f / %.2f" % [
 		local_acceleration.z,
 		local_acceleration.x,
@@ -480,6 +613,8 @@ func _on_vehicle_body_entered(other_body: Node3D) -> void:
 	var impact_position := (vehicle.global_position + other_body.global_position) * 0.5
 	collision_marker.global_position = impact_position
 	collision_marker.visible = true
+	if vehicle.linear_velocity.length() >= tuning.collision_rumble_min_speed_mps:
+		_trigger_controller_rumble()
 	last_collision_text = "COLLISION: %s at (%.1f, %.1f, %.1f)" % [
 		other_body.name,
 		impact_position.x,
@@ -684,6 +819,21 @@ func _build_camera() -> void:
 	add_child(camera)
 	camera_collision_shape = SphereShape3D.new()
 	camera_collision_shape.radius = tuning.camera_collision_radius
+	for index in range(3):
+		var viewport := SubViewport.new()
+		viewport.name = ["LeftMirrorViewport", "RightMirrorViewport", "ReverseCameraViewport"][index]
+		viewport.size = tuning.mirror_viewport_size
+		viewport.world_3d = get_world_3d()
+		viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		viewport.msaa_3d = Viewport.MSAA_2X
+		add_child(viewport)
+		var auxiliary_camera := Camera3D.new()
+		auxiliary_camera.name = "AuxiliaryCamera"
+		auxiliary_camera.fov = 78.0
+		auxiliary_camera.current = true
+		viewport.add_child(auxiliary_camera)
+		auxiliary_viewports.append(viewport)
+		auxiliary_cameras.append(auxiliary_camera)
 
 
 func _build_hud() -> void:
@@ -692,8 +842,9 @@ func _build_hud() -> void:
 	add_child(canvas)
 	var backdrop := ColorRect.new()
 	backdrop.position = Vector2(12.0, 10.0)
-	backdrop.size = Vector2(1180.0, 270.0)
+	backdrop.size = Vector2(1180.0, 310.0)
 	backdrop.color = Color(0.035, 0.045, 0.055, 0.76)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(backdrop)
 	speed_label = Label.new()
 	speed_label.position = Vector2(24.0, 18.0)
@@ -735,10 +886,18 @@ func _build_hud() -> void:
 	collision_label.size = Vector2(1120.0, 26.0)
 	collision_label.add_theme_font_size_override("font_size", 15)
 	collision_label.add_theme_color_override("font_color", Color(1.0, 0.36, 0.28))
+	collision_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(collision_label)
+	assistance_label = Label.new()
+	assistance_label.name = "ParkingAssistance"
+	assistance_label.position = Vector2(24.0, 220.0)
+	assistance_label.size = Vector2(1120.0, 24.0)
+	assistance_label.add_theme_font_size_override("font_size", 15)
+	assistance_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	canvas.add_child(assistance_label)
 	debug_label = Label.new()
 	debug_label.name = "DebugOverlay"
-	debug_label.position = Vector2(24.0, 230.0)
+	debug_label.position = Vector2(24.0, 250.0)
 	debug_label.add_theme_font_size_override("font_size", 16)
 	debug_label.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0))
 	debug_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.04, 0.9))
@@ -746,6 +905,49 @@ func _build_hud() -> void:
 	debug_label.add_theme_constant_override("shadow_offset_y", 2)
 	debug_label.visible = false
 	canvas.add_child(debug_label)
+	for index in range(3):
+		var texture_view := TextureRect.new()
+		texture_view.name = ["LeftMirror", "RightMirror", "ReverseCamera"][index]
+		texture_view.texture = auxiliary_viewports[index].get_texture()
+		texture_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		texture_view.stretch_mode = TextureRect.STRETCH_SCALE
+		texture_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		texture_view.position = Vector2(1300.0 + (index * 275.0), 16.0) if index < 2 else Vector2(1580.0, 850.0)
+		texture_view.size = Vector2(256.0, 96.0)
+		texture_view.visible = index < 2
+		canvas.add_child(texture_view)
+		auxiliary_views.append(texture_view)
+		var view_label := Label.new()
+		view_label.text = ["LEFT MIRROR", "RIGHT MIRROR", "REVERSE CAMERA"][index]
+		view_label.position = texture_view.position + Vector2(4.0, -21.0)
+		view_label.add_theme_font_size_override("font_size", 13)
+		view_label.add_theme_color_override("font_color", Color(0.90, 0.94, 0.95))
+		view_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		view_label.visible = index < 2
+		canvas.add_child(view_label)
+		auxiliary_labels.append(view_label)
+
+
+func _build_proximity_audio() -> void:
+	proximity_beep_player = AudioStreamPlayer.new()
+	proximity_beep_player.name = "ProximityBeep"
+	proximity_beep_player.stream = _create_proximity_beep()
+	proximity_beep_player.volume_db = -5.0
+	add_child(proximity_beep_player)
+
+
+func _create_proximity_beep() -> AudioStreamWAV:
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = 22050
+	stream.stereo = false
+	var frame_count := 2205
+	for frame in range(frame_count):
+		var envelope := minf(float(frame) / 160.0, minf(float(frame_count - frame) / 240.0, 1.0))
+		var sample := int(sin(TAU * tuning.proximity_beep_frequency_hz * float(frame) / float(stream.mix_rate)) * envelope * 10500.0)
+		stream.data.append(sample & 0xFF)
+		stream.data.append((sample >> 8) & 0xFF)
+	return stream
 
 
 func _add_hud_button(parent: HBoxContainer, button_text: String) -> Button:
@@ -755,6 +957,337 @@ func _add_hud_button(parent: HBoxContainer, button_text: String) -> Button:
 	button.add_theme_font_size_override("font_size", 13)
 	parent.add_child(button)
 	return button
+
+
+func _build_menus() -> void:
+	var canvas := get_node("HUD") as CanvasLayer
+	settings_overlay = ColorRect.new()
+	settings_overlay.name = "MenuOverlay"
+	settings_overlay.color = Color(0.01, 0.015, 0.02, 0.82)
+	settings_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	settings_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	settings_overlay.visible = false
+	canvas.add_child(settings_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	settings_overlay.add_child(center)
+
+	var pause_panel := PanelContainer.new()
+	pause_panel.name = "PauseMenu"
+	pause_panel.custom_minimum_size = Vector2(420.0, 0.0)
+	center.add_child(pause_panel)
+	pause_menu = pause_panel
+	var pause_content := VBoxContainer.new()
+	pause_content.add_theme_constant_override("separation", 14)
+	pause_panel.add_child(pause_content)
+	var pause_title := Label.new()
+	pause_title.text = "PAUSED"
+	pause_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	pause_title.add_theme_font_size_override("font_size", 30)
+	pause_content.add_child(pause_title)
+	var resume_button := _make_menu_button("Resume")
+	pause_first_focus = resume_button
+	resume_button.pressed.connect(_resume_game)
+	pause_content.add_child(resume_button)
+	var open_settings_button := _make_menu_button("Settings")
+	open_settings_button.pressed.connect(_open_settings_menu)
+	pause_content.add_child(open_settings_button)
+
+	var settings_panel := PanelContainer.new()
+	settings_panel.name = "SettingsMenu"
+	settings_panel.custom_minimum_size = Vector2(800.0, 740.0)
+	settings_panel.visible = false
+	center.add_child(settings_panel)
+	settings_menu = settings_panel
+	var settings_content := VBoxContainer.new()
+	settings_content.add_theme_constant_override("separation", 10)
+	settings_panel.add_child(settings_content)
+	var settings_title := Label.new()
+	settings_title.text = "SETTINGS"
+	settings_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	settings_title.add_theme_font_size_override("font_size", 27)
+	settings_content.add_child(settings_title)
+
+	var volume_row := HBoxContainer.new()
+	settings_content.add_child(volume_row)
+	var volume_label := Label.new()
+	volume_label.text = "Master volume"
+	volume_label.custom_minimum_size.x = 170.0
+	volume_row.add_child(volume_label)
+	var volume_slider := HSlider.new()
+	volume_slider.name = "MasterVolume"
+	volume_slider.min_value = 0.0
+	volume_slider.max_value = 1.0
+	volume_slider.step = 0.01
+	volume_slider.value = master_volume
+	volume_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	volume_slider.value_changed.connect(_on_master_volume_changed)
+	volume_row.add_child(volume_slider)
+	settings_first_focus = volume_slider
+
+	var rumble_toggle := CheckButton.new()
+	rumble_toggle.name = "ControllerVibration"
+	rumble_toggle.text = "Controller vibration on impacts"
+	rumble_toggle.button_pressed = rumble_enabled
+	rumble_toggle.toggled.connect(_on_rumble_toggled)
+	settings_content.add_child(rumble_toggle)
+
+	var sensitivity_row := HBoxContainer.new()
+	settings_content.add_child(sensitivity_row)
+	var sensitivity_label := Label.new()
+	sensitivity_label.text = "Mouse look sensitivity"
+	sensitivity_label.custom_minimum_size.x = 170.0
+	sensitivity_row.add_child(sensitivity_label)
+	var sensitivity_slider := HSlider.new()
+	sensitivity_slider.name = "MouseSensitivity"
+	sensitivity_slider.min_value = 0.25
+	sensitivity_slider.max_value = 2.5
+	sensitivity_slider.step = 0.05
+	sensitivity_slider.value = mouse_sensitivity_scale
+	sensitivity_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sensitivity_slider.value_changed.connect(_on_mouse_sensitivity_changed)
+	sensitivity_row.add_child(sensitivity_slider)
+
+	var controls_title := Label.new()
+	controls_title.text = "CONTROLS  |  Select Rebind, then press a key, mouse button, or controller input."
+	settings_content.add_child(controls_title)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(760.0, 480.0)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	settings_content.add_child(scroll)
+	var control_grid := GridContainer.new()
+	control_grid.columns = 2
+	control_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	control_grid.add_theme_constant_override("h_separation", 14)
+	control_grid.add_theme_constant_override("v_separation", 5)
+	scroll.add_child(control_grid)
+	for action_name in REBIND_ACTIONS:
+		var action_label := Label.new()
+		action_label.text = action_name.replace("_", " ").capitalize()
+		action_label.custom_minimum_size.x = 210.0
+		action_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		control_grid.add_child(action_label)
+		var rebind_button := _make_menu_button(_get_action_binding_text(action_name))
+		rebind_button.custom_minimum_size = Vector2(500.0, 36.0)
+		rebind_button.pressed.connect(_begin_rebind.bind(action_name))
+		control_grid.add_child(rebind_button)
+		rebind_buttons[action_name] = rebind_button
+		if settings_first_focus == volume_slider:
+			settings_first_focus = rumble_toggle
+
+	rebind_status_label = Label.new()
+	rebind_status_label.text = "Esc / B: close menu. Controller D-pad / left stick and A: navigate."
+	settings_content.add_child(rebind_status_label)
+	var back_button := _make_menu_button("Back")
+	back_button.pressed.connect(_close_settings_menu)
+	settings_content.add_child(back_button)
+
+
+func _make_menu_button(button_text: String) -> Button:
+	var button := Button.new()
+	button.text = button_text
+	button.custom_minimum_size.y = 42.0
+	button.focus_mode = Control.FOCUS_ALL
+	return button
+
+
+func _toggle_pause_menu() -> void:
+	if get_tree().paused:
+		_resume_game()
+		return
+	mouse_was_captured_before_pause = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().paused = true
+	settings_overlay.visible = true
+	pause_menu.visible = true
+	settings_menu.visible = false
+	if pause_first_focus != null:
+		pause_first_focus.grab_focus()
+
+
+func _resume_game() -> void:
+	get_tree().paused = false
+	settings_overlay.visible = false
+	pause_menu.visible = false
+	settings_menu.visible = false
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mouse_was_captured_before_pause else Input.MOUSE_MODE_VISIBLE
+
+
+func _open_settings_menu() -> void:
+	pause_menu.visible = false
+	settings_menu.visible = true
+	if settings_first_focus != null:
+		settings_first_focus.grab_focus()
+
+
+func _close_settings_menu() -> void:
+	rebind_action = ""
+	settings_menu.visible = false
+	pause_menu.visible = true
+	if pause_first_focus != null:
+		pause_first_focus.grab_focus()
+
+
+func _begin_rebind(action_name: String) -> void:
+	rebind_action = action_name
+	rebind_status_label.text = "Waiting for input to rebind %s (Esc / B cancels)." % action_name.replace("_", " ")
+	var button := rebind_buttons[action_name] as Button
+	button.text = "Press a key / button / axis..."
+
+
+func _is_rebindable_event(event: InputEvent) -> bool:
+	if event is InputEventKey:
+		return event.pressed and not event.echo
+	if event is InputEventMouseButton:
+		return event.pressed
+	if event is InputEventJoypadButton:
+		return event.pressed
+	if event is InputEventJoypadMotion:
+		return absf(event.axis_value) >= 0.6
+	return false
+
+
+func _apply_rebind(action_name: String, event: InputEvent) -> void:
+	var binding := _deserialize_input_event(_serialize_input_event(event))
+	if binding == null:
+		return
+	InputMap.action_erase_events(action_name)
+	InputMap.action_add_event(action_name, binding)
+	var config := _load_settings_config()
+	var overrides: Dictionary = config.get_value("controls", "overrides", {})
+	overrides[action_name] = _serialize_input_event(binding)
+	config.set_value("controls", "overrides", overrides)
+	_save_settings_config(config)
+	var button := rebind_buttons[action_name] as Button
+	button.text = _get_action_binding_text(action_name)
+	rebind_status_label.text = "%s rebound to %s." % [action_name.replace("_", " ").capitalize(), binding.as_text()]
+
+
+func _get_action_binding_text(action_name: String) -> String:
+	var event_names: PackedStringArray = []
+	for event in InputMap.action_get_events(action_name):
+		event_names.append(event.as_text())
+	return "Rebind  |  " + ", ".join(event_names) if not event_names.is_empty() else "Rebind  |  Unbound"
+
+
+func _on_master_volume_changed(value: float) -> void:
+	master_volume = value
+	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(master_volume, 0.001)))
+	_save_settings()
+
+
+func _on_mouse_sensitivity_changed(value: float) -> void:
+	mouse_sensitivity_scale = value
+	_save_settings()
+
+
+func _on_rumble_toggled(enabled: bool) -> void:
+	rumble_enabled = enabled
+	if not rumble_enabled:
+		for device in Input.get_connected_joypads():
+			Input.stop_joy_vibration(device)
+	_save_settings()
+
+
+func _load_settings() -> void:
+	if not FileAccess.file_exists(SETTINGS_PATH):
+		master_volume = db_to_linear(AudioServer.get_bus_volume_db(0))
+		return
+	var config := _load_settings_config()
+	master_volume = clampf(float(config.get_value("audio", "master_volume", 1.0)), 0.0, 1.0)
+	mouse_sensitivity_scale = clampf(float(config.get_value("input", "mouse_sensitivity_scale", 1.0)), 0.25, 2.5)
+	rumble_enabled = bool(config.get_value("input", "rumble_enabled", true))
+	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(master_volume, 0.001)))
+	var overrides: Dictionary = config.get_value("controls", "overrides", {})
+	for action_name in overrides:
+		if not InputMap.has_action(action_name):
+			continue
+		var event := _deserialize_input_event(overrides[action_name])
+		if event != null:
+			InputMap.action_erase_events(action_name)
+			InputMap.action_add_event(action_name, event)
+
+
+func _load_settings_config() -> ConfigFile:
+	var config := ConfigFile.new()
+	if FileAccess.file_exists(SETTINGS_PATH):
+		var result := config.load(SETTINGS_PATH)
+		if result != OK:
+			push_error("Could not load settings: %s" % error_string(result))
+	return config
+
+
+func _save_settings() -> void:
+	var config := _load_settings_config()
+	config.set_value("audio", "master_volume", master_volume)
+	config.set_value("input", "mouse_sensitivity_scale", mouse_sensitivity_scale)
+	config.set_value("input", "rumble_enabled", rumble_enabled)
+	_save_settings_config(config)
+
+
+func _save_settings_config(config: ConfigFile) -> void:
+	var result := config.save(SETTINGS_PATH)
+	if result != OK:
+		push_error("Could not save settings: %s" % error_string(result))
+
+
+func _serialize_input_event(event: InputEvent) -> Dictionary:
+	if event is InputEventKey:
+		return {
+			"type": "key",
+			"physical_keycode": event.physical_keycode,
+			"keycode": event.keycode,
+			"unicode": event.unicode
+		}
+	if event is InputEventMouseButton:
+		return {"type": "mouse_button", "button_index": event.button_index}
+	if event is InputEventJoypadButton:
+		return {"type": "joy_button", "button_index": event.button_index, "device": event.device}
+	if event is InputEventJoypadMotion:
+		return {"type": "joy_motion", "axis": event.axis, "axis_value": event.axis_value, "device": event.device}
+	return {}
+
+
+func _deserialize_input_event(data: Variant) -> InputEvent:
+	if not data is Dictionary:
+		return null
+	var event_type: String = data.get("type", "")
+	match event_type:
+		"key":
+			var key_event := InputEventKey.new()
+			key_event.physical_keycode = int(data.get("physical_keycode", 0))
+			key_event.keycode = int(data.get("keycode", 0))
+			key_event.unicode = int(data.get("unicode", 0))
+			return key_event
+		"mouse_button":
+			var mouse_event := InputEventMouseButton.new()
+			mouse_event.button_index = int(data.get("button_index", 1))
+			return mouse_event
+		"joy_button":
+			var button_event := InputEventJoypadButton.new()
+			button_event.button_index = int(data.get("button_index", 0))
+			button_event.device = int(data.get("device", -1))
+			return button_event
+		"joy_motion":
+			var motion_event := InputEventJoypadMotion.new()
+			motion_event.axis = int(data.get("axis", 0))
+			motion_event.axis_value = float(data.get("axis_value", 1.0))
+			motion_event.device = int(data.get("device", -1))
+			return motion_event
+	return null
+
+
+func _trigger_controller_rumble() -> void:
+	if not rumble_enabled:
+		return
+	for device in Input.get_connected_joypads():
+		Input.start_joy_vibration(
+			device,
+			tuning.collision_rumble_weak_motor,
+			tuning.collision_rumble_strong_motor,
+			tuning.collision_rumble_duration_s
+		)
 
 
 func _add_box_visual(parent: Node3D, object_name: String, size: Vector3, object_position: Vector3, color: Color) -> MeshInstance3D:

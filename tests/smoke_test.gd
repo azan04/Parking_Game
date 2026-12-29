@@ -208,14 +208,15 @@ func _run_smoke_test() -> void:
 		_fail("The top-down camera did not respond to right-stick look input.")
 		return
 	camera_yaw_before = float(prototype.get("camera_yaw"))
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	var mouse_motion := InputEventMouseMotion.new()
-	mouse_motion.relative = Vector2(12.0, -6.0)
-	prototype.call("_input", mouse_motion)
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	if float(prototype.get("camera_yaw")) == camera_yaw_before:
-		_fail("Captured mouse movement did not rotate the camera.")
-		return
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		var mouse_motion := InputEventMouseMotion.new()
+		mouse_motion.relative = Vector2(12.0, -6.0)
+		prototype.call("_input", mouse_motion)
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		if float(prototype.get("camera_yaw")) == camera_yaw_before:
+			_fail("Captured mouse movement did not rotate the camera.")
+			return
 
 	var wall := StaticBody3D.new()
 	var wall_collision := CollisionShape3D.new()

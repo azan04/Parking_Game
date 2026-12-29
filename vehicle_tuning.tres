@@ -54,3 +54,5 @@ top_down_height = 19.0
 camera_follow_speed = 5.5
 mouse_sensitivity = 0.0025
 stick_look_speed = 1.8
+camera_collision_radius = 0.22
+camera_collision_margin = 0.05

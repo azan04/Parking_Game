@@ -13,6 +13,7 @@ var rear_right: VehicleWheel3D
 var wheels: Array[VehicleWheel3D] = []
 var wheel_visuals: Array[MeshInstance3D] = []
 var camera: Camera3D
+var camera_collision_shape: SphereShape3D
 var speed_label: Label
 var debug_label: Label
 var gear_index: int = 0
@@ -199,7 +200,11 @@ func _update_camera(delta: float) -> void:
 	var up_direction := Vector3.UP
 	match camera_index:
 		0:
-			var orbit_offset := Vector3(sin(camera_yaw) * tuning.chase_distance, tuning.chase_height + sin(camera_pitch) * 3.0, -cos(camera_yaw) * tuning.chase_distance)
+			var orbit_offset := Vector3(
+				sin(camera_yaw) * tuning.chase_distance,
+				tuning.chase_height + sin(camera_pitch) * 3.0,
+				-cos(camera_yaw) * tuning.chase_distance
+			)
 			target_position = vehicle.global_position + vehicle.global_basis * orbit_offset
 		1:
 			target_position = vehicle.to_global(Vector3(0.0, 0.45, 0.05))
@@ -209,16 +214,39 @@ func _update_camera(delta: float) -> void:
 			forward = forward.rotated(right, -camera_pitch).normalized()
 			look_target = target_position + forward * 12.0
 		_:
-			target_position = vehicle.global_position + Vector3(0.0, tuning.top_down_height, 0.01)
+			var top_down_offset := Vector3(
+				sin(camera_yaw) * sin(camera_pitch),
+				cos(camera_pitch),
+				-cos(camera_yaw) * sin(camera_pitch)
+			) * tuning.top_down_height
+			target_position = vehicle.global_position + top_down_offset
 			look_target = vehicle.global_position
-			up_direction = Vector3.FORWARD
+			up_direction = Vector3.FORWARD.rotated(Vector3.UP, camera_yaw)
 
 	if camera_index == 1:
 		camera.global_position = target_position
 	else:
 		var blend := 1.0 - exp(-tuning.camera_follow_speed * delta)
 		camera.global_position = camera.global_position.lerp(target_position, blend)
+	camera.global_position = _resolve_camera_collision(look_target, camera.global_position)
 	camera.look_at(look_target, up_direction)
+
+
+func _resolve_camera_collision(focus_position: Vector3, desired_position: Vector3) -> Vector3:
+	var motion := desired_position - focus_position
+	if motion.is_zero_approx():
+		return desired_position
+
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = camera_collision_shape
+	query.transform = Transform3D(Basis.IDENTITY, focus_position)
+	query.motion = motion
+	query.margin = tuning.camera_collision_margin
+	query.exclude = [vehicle.get_rid()]
+	var cast_result := get_world_3d().direct_space_state.cast_motion(query)
+	if cast_result.size() < 2 or cast_result[0] >= 1.0:
+		return desired_position
+	return focus_position + motion * maxf(cast_result[0] - 0.005, 0.0)
 
 
 func _update_hud() -> void:
@@ -366,6 +394,8 @@ func _build_camera() -> void:
 	camera.current = true
 	camera.fov = tuning.camera_field_of_view
 	add_child(camera)
+	camera_collision_shape = SphereShape3D.new()
+	camera_collision_shape.radius = tuning.camera_collision_radius
 
 
 func _build_hud() -> void:

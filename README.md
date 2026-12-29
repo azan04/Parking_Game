@@ -30,6 +30,8 @@ Gears step in order **P → R → N → D** with E / RB; Q / LB steps the other 
 
 Press **F3** to toggle the debug overlay, which displays local acceleration, shaped driver inputs, and per-wheel tyre grip. Vehicle, steering, input, and camera tuning is centralized in [vehicle_tuning.tres](./vehicle_tuning.tres); edit its exported fields in the Godot Inspector. Controller deadzones are applied there before response curves and pedal/steering smoothing. Grip transfer is a lightweight approximation driven by measured longitudinal and lateral acceleration.
 
+The **C / Y** camera cycle selects chase, cockpit, and top-down views. Mouse look is active while the mouse is captured, and the right stick controls look in every view. Camera movement uses a swept collision volume so the view stays in front of walls and other physics geometry.
+
 ## Smoke test
 
 Run the headless behavior checks from the same project folder:
@@ -38,7 +40,7 @@ Run the headless behavior checks from the same project folder:
 .\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/smoke_test.gd
 ```
 
-The test checks Jolt configuration, the assigned tuning resource, debug overlay toggle, pedal deadzone, acceleration load transfer, gear changes, Ackermann steering, throttle and engine braking, service/parking/hand brakes, D/R creep, neutral behavior, and camera cycling.
+The test checks Jolt configuration, the assigned tuning resource, debug overlay toggle, pedal deadzone, acceleration load transfer, gear changes, Ackermann steering, throttle and engine braking, service/parking/hand brakes, D/R creep, neutral behavior, camera cycling and look input, and camera collision.
 
 ## Manual test
 

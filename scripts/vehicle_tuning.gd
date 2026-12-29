@@ -60,3 +60,5 @@ class_name VehicleTuning
 @export var camera_follow_speed: float
 @export var mouse_sensitivity: float
 @export var stick_look_speed: float
+@export var camera_collision_radius: float
+@export var camera_collision_margin: float

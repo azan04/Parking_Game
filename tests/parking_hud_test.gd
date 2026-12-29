@@ -36,6 +36,13 @@ func _run_hud_test() -> void:
 		if viewport.size != tuning.mirror_viewport_size:
 			_fail("A mirror or reverse camera viewport is not using the configured low resolution.")
 			return
+		if viewport.msaa_3d != Viewport.MSAA_DISABLED:
+			_fail("Low-resolution mirror/reverse viewports should not enable MSAA.")
+			return
+	var aux_cameras: Array = prototype.get("auxiliary_cameras")
+	if (aux_cameras[0] as Camera3D).far > 200.0:
+		_fail("Auxiliary camera far clip plane was not reduced.")
+		return
 	if prototype.get_node_or_null("HUD/LeftMirror") == null or prototype.get_node_or_null("HUD/RightMirror") == null:
 		_fail("The side mirror feeds are missing from the HUD.")
 		return
@@ -51,6 +58,13 @@ func _run_hud_test() -> void:
 		return
 	if (viewports[2] as SubViewport).render_target_update_mode != SubViewport.UPDATE_ONCE:
 		_fail("The reverse camera viewport was not scheduled to render in Reverse.")
+		return
+	var active_renders := 0
+	for viewport in viewports:
+		if (viewport as SubViewport).render_target_update_mode == SubViewport.UPDATE_ONCE:
+			active_renders += 1
+	if active_renders != 1:
+		_fail("Auxiliary viewports should render staggered (1 per tick), not all on the same frame.")
 		return
 
 	var pause_menu := prototype.find_child("PauseMenu", true, false) as Control
@@ -90,11 +104,12 @@ func _run_hud_test() -> void:
 	obstacle_shape.position.y = 0.28
 	obstacle.add_child(obstacle_shape)
 	prototype.add_child(obstacle)
-	obstacle.global_position = vehicle.to_global(Vector3(0.0, 0.0, -2.75))
+	var rear_probe := vehicle.to_global(Vector3(0.0, 0.0, -2.75))
+	obstacle.global_position = Vector3(rear_probe.x, 0.0, rear_probe.z)
 	await physics_frame
 	prototype.call("_update_proximity_assistance", 1.0)
 	if float(prototype.get("proximity_distance_m")) < 0.0:
-		_fail("The reverse parking sensor did not detect a nearby obstacle.")
+		_fail("The reverse parking sensor did not detect a nearby ground-level obstacle.")
 		return
 	var beep_player := prototype.get_node("ProximityBeep") as AudioStreamPlayer
 	if not beep_player.playing:
@@ -105,8 +120,15 @@ func _run_hud_test() -> void:
 	key_event.physical_keycode = KEY_K
 	prototype.call("_apply_rebind", "steer_left", key_event)
 	var current_bindings := InputMap.action_get_events("steer_left")
-	if current_bindings.size() != 1 or (current_bindings[0] as InputEventKey).physical_keycode != KEY_K:
-		_fail("Control rebinding did not replace the selected action binding.")
+	var has_rebound_key := false
+	var preserved_joypad := false
+	for binding in current_bindings:
+		if binding is InputEventKey and (binding as InputEventKey).physical_keycode == KEY_K:
+			has_rebound_key = true
+		elif binding is InputEventJoypadMotion:
+			preserved_joypad = true
+	if not has_rebound_key or not preserved_joypad:
+		_fail("Control rebinding did not replace only the keyboard binding while preserving the controller axis.")
 		return
 	var saved_settings := ConfigFile.new()
 	if saved_settings.load("user://parking_settings.cfg") != OK:
@@ -119,13 +141,14 @@ func _run_hud_test() -> void:
 
 	var axis_event := InputEventJoypadMotion.new()
 	axis_event.axis = JOY_AXIS_LEFT_X
-	axis_event.axis_value = -1.0
+	axis_event.axis_value = -0.85
+	axis_event.device = 2
 	var decoded_axis := prototype.call(
 		"_deserialize_input_event",
 		prototype.call("_serialize_input_event", axis_event)
 	) as InputEventJoypadMotion
-	if decoded_axis == null or decoded_axis.axis != JOY_AXIS_LEFT_X or decoded_axis.axis_value != -1.0:
-		_fail("Controller axis bindings did not survive serialization.")
+	if decoded_axis == null or decoded_axis.axis != JOY_AXIS_LEFT_X or decoded_axis.axis_value != -1.0 or decoded_axis.device != -1:
+		_fail("Controller axis bindings did not normalize device/axis_value during serialization.")
 		return
 	var mouse_event := InputEventMouseButton.new()
 	mouse_event.button_index = MOUSE_BUTTON_RIGHT

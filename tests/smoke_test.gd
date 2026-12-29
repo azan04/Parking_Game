@@ -63,6 +63,12 @@ func _run_smoke_test() -> void:
 	if front_left.wheel_friction_slip >= rear_left.wheel_friction_slip:
 		_fail("Acceleration did not transfer tyre grip rearward.")
 		return
+	prototype.set("local_acceleration", Vector3(tuning.maximum_transfer_acceleration, 0.0, 0.0))
+	prototype.call("_update_tire_grip", 0.0)
+	var front_right := prototype.get("front_right") as VehicleWheel3D
+	if front_left.wheel_friction_slip >= front_right.wheel_friction_slip:
+		_fail("Leftward centripetal acceleration did not transfer tyre grip to the outer right wheel.")
+		return
 	prototype.set("local_acceleration", Vector3.ZERO)
 	prototype.call("_update_tire_grip", 0.0)
 	for _frame in range(120):
@@ -80,15 +86,27 @@ func _run_smoke_test() -> void:
 		await physics_frame
 	Input.action_release("steer_left")
 	front_left = prototype.get("front_left") as VehicleWheel3D
-	var front_right := prototype.get("front_right") as VehicleWheel3D
-	if front_left.steering <= 0.0 or front_right.steering <= 0.0 or absf(front_right.steering) <= absf(front_left.steering):
+	front_right = prototype.get("front_right") as VehicleWheel3D
+	var rear_right := prototype.get("rear_right") as VehicleWheel3D
+	if front_left.position.x <= 0.0 or rear_left.position.x <= 0.0 or front_right.position.x >= 0.0 or rear_right.position.x >= 0.0:
+		_fail("Left/right wheel naming does not match Godot +X=left, -X=right when facing +Z.")
+		return
+	var aux_cameras: Array = prototype.get("auxiliary_cameras")
+	var aux_views: Array = prototype.get("auxiliary_views")
+	if vehicle.to_local((aux_cameras[0] as Camera3D).global_position).x <= 0.0 or vehicle.to_local((aux_cameras[1] as Camera3D).global_position).x >= 0.0:
+		_fail("Left/right mirror cameras are swapped.")
+		return
+	if not (aux_views[0] as TextureRect).flip_h or not (aux_views[1] as TextureRect).flip_h:
+		_fail("Side mirror feeds are not horizontally flipped.")
+		return
+	if front_left.steering <= 0.0 or front_right.steering <= 0.0 or absf(front_left.steering) <= absf(front_right.steering):
 		_fail("A did not steer left with the left wheel as the Ackermann inner wheel.")
 		return
 	Input.action_press("steer_right")
 	for _frame in range(24):
 		await physics_frame
 	Input.action_release("steer_right")
-	if front_left.steering >= 0.0 or front_right.steering >= 0.0 or absf(front_left.steering) <= absf(front_right.steering):
+	if front_left.steering >= 0.0 or front_right.steering >= 0.0 or absf(front_right.steering) <= absf(front_left.steering):
 		_fail("D did not steer right with the right wheel as the Ackermann inner wheel.")
 		return
 	var initial_x := vehicle.global_position.x
@@ -100,6 +118,9 @@ func _run_smoke_test() -> void:
 	Input.action_release("throttle")
 	if vehicle.global_position.x <= initial_x:
 		_fail("A did not move the sedan left while driving.")
+		return
+	if float(prototype.get("local_acceleration").x) <= 0.05:
+		_fail("Cornering left did not register positive leftward centripetal acceleration.")
 		return
 	for _frame in range(60):
 		await physics_frame

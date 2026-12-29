@@ -1,6 +1,12 @@
 # Multi-Storey Parking Game
 
-A Godot 4.8 parking game using `VehicleBody3D` and Jolt physics. The compact two-level garage, ramps, pillars, kerbs, parked cars, marked bays, sedan, and HUD use procedural placeholder geometry.
+A Godot 4.8 parking game using `VehicleBody3D` and Jolt physics. It uses the supplied Oldsmobile Cutlass model, including its original wheel meshes, for the player and parked cars while retaining the game's four physics wheel nodes. ambientCG PBR asphalt/concrete/metal textures cover the procedural two-level garage, and a Poly Haven garage HDRI provides ambient lighting. The garage layout, ramps, pillars, kerbs, marked bays, and HUD remain generated at runtime.
+
+The garage has an HDRI sky, a shadow-casting key light, one-shot reflection probes, and baked indirect lighting. Since the layouts are generated at runtime and their meshes need no UV2, each layout uses `VoxelGI.bake()` after its static geometry is assembled. This requires the desktop **Forward+** renderer; the project uses half-resolution GI and the exported **Garage Voxel GI Subdivision** defaults to 64 cells to limit GPU cost. Low disables VoxelGI, while Balanced and High bake a layout the first time it is visited in that run. `LightmapGI` is not used because it is editor-only and does not support these runtime-generated primitive meshes.
+
+The quality setting in **Pause → Settings** offers Low, Balanced, and High presets for render scale, MSAA, shadow atlas size, directional shadow splits, and shadow distance; values can be tuned in the scene script's exported **Visuals** properties. Reflection probes complement the baked indirect light with cached reflections.
+
+Third-party assets and their licenses are listed in [CREDITS.md](./CREDITS.md).
 
 ## Run
 
@@ -48,9 +54,10 @@ Run the headless behavior checks from the same project folder:
 .\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/smoke_test.gd
 .\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/parking_hud_test.gd
 .\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/parking_challenge_test.gd
+.\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/parking_visuals_test.gd
 ```
 
-The tests cover vehicle behavior, HUD camera feeds, pause/settings menus, parking sensors and beeps, persistent control rebinding, garage challenges, and saved challenge progress.
+The tests cover vehicle behavior, HUD camera feeds, pause/settings menus, parking sensors and beeps, persistent control rebinding, garage challenges, saved challenge progress, and imported visuals, materials, lighting, reflections, and quality presets.
 
 ## Manual test
 

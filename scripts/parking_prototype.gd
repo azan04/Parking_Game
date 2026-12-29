@@ -5,6 +5,19 @@ const CAMERA_NAMES: Array[String] = ["CHASE", "COCKPIT", "TOP-DOWN"]
 const PROGRESS_PATH: String = "user://parking_progress.cfg"
 const SETTINGS_PATH: String = "user://parking_settings.cfg"
 const LEVEL_COUNT: int = 6
+const QUALITY_PRESET_NAMES: Array[String] = ["Low", "Balanced", "High"]
+const SEDAN_MODEL_PATH: String = "res://assets/models/vehicles/sedan/oldsmobile_cutlass_supreme_sedan_71.glb"
+const AUTOSHOP_HDRI_PATH: String = "res://assets/environment/autoshop_01_2k.exr"
+const ASPHALT_COLOR_PATH: String = "res://assets/materials/garage/asphalt001/Asphalt001_1K-JPG_Color.jpg"
+const ASPHALT_NORMAL_PATH: String = "res://assets/materials/garage/asphalt001/Asphalt001_1K-JPG_NormalGL.jpg"
+const ASPHALT_ROUGHNESS_PATH: String = "res://assets/materials/garage/asphalt001/Asphalt001_1K-JPG_Roughness.jpg"
+const CONCRETE_COLOR_PATH: String = "res://assets/materials/garage/concrete034/Concrete034_1K-JPG_Color.jpg"
+const CONCRETE_NORMAL_PATH: String = "res://assets/materials/garage/concrete034/Concrete034_1K-JPG_NormalGL.jpg"
+const CONCRETE_ROUGHNESS_PATH: String = "res://assets/materials/garage/concrete034/Concrete034_1K-JPG_Roughness.jpg"
+const METAL_COLOR_PATH: String = "res://assets/materials/garage/metalplates001/MetalPlates001_1K-JPG_Color.jpg"
+const METAL_NORMAL_PATH: String = "res://assets/materials/garage/metalplates001/MetalPlates001_1K-JPG_NormalGL.jpg"
+const METAL_ROUGHNESS_PATH: String = "res://assets/materials/garage/metalplates001/MetalPlates001_1K-JPG_Roughness.jpg"
+const METALNESS_PATH: String = "res://assets/materials/garage/metalplates001/MetalPlates001_1K-JPG_Metalness.jpg"
 const REBIND_ACTIONS: Array[String] = [
 	"throttle", "brake", "steer_left", "steer_right", "handbrake",
 	"shift_down", "shift_up", "change_camera", "pause_menu", "restart_challenge",
@@ -20,13 +33,34 @@ const REBIND_ACTIONS: Array[String] = [
 @export var parking_stop_speed_mps: float = 0.15
 @export var parking_stop_angular_speed: float = 0.12
 
+@export_group("Visuals")
+@export_range(0.005, 0.05, 0.0005) var sedan_model_scale: float = 0.0185
+@export_range(-3.0, 3.0, 0.05) var sedan_model_center_z_offset_m: float = 2.2
+@export_range(1.0, 64.0, 1.0) var garage_texture_uv_repeat: float = 24.0
+@export_enum("Low", "Balanced", "High") var default_quality_preset: int = 1
+@export_range(0.5, 1.0, 0.05) var low_quality_render_scale: float = 0.75
+@export_range(0.5, 1.0, 0.05) var balanced_quality_render_scale: float = 0.9
+@export_range(0.5, 1.0, 0.05) var high_quality_render_scale: float = 1.0
+@export_enum("Disabled", "2x", "4x") var low_quality_msaa: int = 0
+@export_enum("Disabled", "2x", "4x") var balanced_quality_msaa: int = 1
+@export_enum("Disabled", "2x", "4x") var high_quality_msaa: int = 1
+@export var low_quality_shadow_atlas_size: int = 512
+@export var balanced_quality_shadow_atlas_size: int = 1024
+@export var high_quality_shadow_atlas_size: int = 2048
+@export_enum("Orthogonal", "2 Splits", "4 Splits") var low_quality_directional_shadow_mode: int = 0
+@export_enum("Orthogonal", "2 Splits", "4 Splits") var balanced_quality_directional_shadow_mode: int = 1
+@export_enum("Orthogonal", "2 Splits", "4 Splits") var high_quality_directional_shadow_mode: int = 2
+@export_enum("64", "128", "256") var garage_voxel_gi_subdivision: int = 0
+@export_range(16.0, 128.0, 1.0) var low_quality_shadow_distance_m: float = 42.0
+@export_range(16.0, 128.0, 1.0) var balanced_quality_shadow_distance_m: float = 64.0
+@export_range(16.0, 128.0, 1.0) var high_quality_shadow_distance_m: float = 96.0
+
 var vehicle: VehicleBody3D
 var front_left: VehicleWheel3D
 var front_right: VehicleWheel3D
 var rear_left: VehicleWheel3D
 var rear_right: VehicleWheel3D
 var wheels: Array[VehicleWheel3D] = []
-var wheel_visuals: Array[MeshInstance3D] = []
 var camera: Camera3D
 var camera_collision_shape: SphereShape3D
 var auxiliary_viewports: Array[SubViewport] = []
@@ -43,9 +77,16 @@ var collision_timer: Timer
 var proximity_beep_player: AudioStreamPlayer
 var bay_highlights: Array[MeshInstance3D] = []
 var map_roots: Array[Node3D] = []
+var reflection_probes: Array[ReflectionProbe] = []
 var box_mesh_cache: Dictionary = {}
-var tire_mesh_cache: Dictionary = {}
 var material_cache: Dictionary = {}
+var asphalt_material: StandardMaterial3D
+var concrete_material: StandardMaterial3D
+var metal_material: StandardMaterial3D
+var world_environment: WorldEnvironment
+var garage_environment: Environment
+var directional_light: DirectionalLight3D
+var sedan_model_scene: PackedScene
 var map_action_button: Button
 var home_overlay: ColorRect
 var home_menu: Control
@@ -61,6 +102,7 @@ var settings_overlay: ColorRect
 var rebind_status_label: Label
 var pause_first_focus: Control
 var settings_first_focus: Control
+var graphics_quality_option: OptionButton
 var rebind_buttons: Dictionary = {}
 var rebind_action: String = ""
 var rebind_input_consumed: bool = false
@@ -76,6 +118,7 @@ var was_reverse_active: bool = false
 var rumble_enabled: bool = true
 var mouse_sensitivity_scale: float = 1.0
 var master_volume: float = 1.0
+var quality_preset_index: int = 1
 var mouse_was_captured_before_pause: bool = false
 var gear_index: int = 0
 var camera_index: int = 0
@@ -84,7 +127,6 @@ var smoothed_throttle_input: float = 0.0
 var smoothed_brake_input: float = 0.0
 var camera_yaw: float = 0.0
 var camera_pitch: float = 0.0
-var wheel_spin: float = 0.0
 var debug_overlay_visible: bool = false
 var last_world_velocity: Vector3 = Vector3.ZERO
 var local_acceleration: Vector3 = Vector3.ZERO
@@ -103,12 +145,14 @@ func _ready() -> void:
 	_define_challenges()
 	_load_progress()
 	_load_settings()
+	_load_sedan_model()
 	_build_parking_garage()
 	_build_challenge_bays()
 	_build_vehicle()
 	_build_camera()
 	_build_hud()
 	_build_menus()
+	_apply_visual_quality_preset(quality_preset_index)
 	_build_proximity_audio()
 	_setup_collision_feedback()
 	_set_active_map(current_map_index)
@@ -178,7 +222,7 @@ func _process(delta: float) -> void:
 	_update_auxiliary_cameras()
 	_update_auxiliary_viewports(delta)
 	_update_hud()
-	_animate_wheels(delta)
+
 
 
 func _physics_process(delta: float) -> void:
@@ -536,15 +580,6 @@ func _update_hud() -> void:
 		rear_left.wheel_friction_slip,
 		rear_right.wheel_friction_slip
 	]
-
-
-func _animate_wheels(delta: float) -> void:
-	if wheel_visuals.is_empty() or vehicle == null:
-		return
-	var forward_speed := vehicle.linear_velocity.dot(vehicle.global_basis.z)
-	wheel_spin += forward_speed * delta / maxf(tuning.wheel_radius, 0.01)
-	for visual in wheel_visuals:
-		visual.rotation.x = wheel_spin
 
 
 func _define_challenges() -> void:
@@ -922,22 +957,145 @@ func _clear_collision_feedback() -> void:
 
 
 func _build_parking_garage() -> void:
-	var light := DirectionalLight3D.new()
-	light.rotation_degrees = Vector3(-54.0, -32.0, 0.0)
-	light.light_energy = 1.1
-	light.shadow_enabled = true
-	add_child(light)
+	_build_garage_materials()
+	_build_world_environment()
+	directional_light = DirectionalLight3D.new()
+	directional_light.name = "GarageKeyLight"
+	directional_light.rotation_degrees = Vector3(-54.0, -32.0, 0.0)
+	directional_light.light_energy = 1.1
+	directional_light.shadow_enabled = true
+	directional_light.light_bake_mode = Light3D.BAKE_DYNAMIC
+	add_child(directional_light)
 
 	var lower_garage := Node3D.new()
 	lower_garage.name = "LowerGarage"
 	map_roots.append(lower_garage)
 	_build_first_map(lower_garage)
+	_add_garage_reflection_probe(lower_garage, "LowerGarageReflectionProbe", Vector3(0.0, 3.0, 0.0), Vector3(28.0, 5.0, 32.0))
+	_add_garage_voxel_gi(lower_garage)
 
 	var upper_garage := Node3D.new()
 	upper_garage.name = "UpperGarage"
 	map_roots.append(upper_garage)
 	_build_second_map(upper_garage)
+	_add_garage_reflection_probe(upper_garage, "LowerDeckReflectionProbe", Vector3(0.0, 2.5, 0.0), Vector3(28.0, 4.0, 32.0))
+	_add_garage_reflection_probe(upper_garage, "UpperDeckReflectionProbe", Vector3(0.0, 8.5, 24.5), Vector3(27.0, 4.0, 7.0))
+	_add_garage_voxel_gi(upper_garage)
 	_set_active_map(current_map_index)
+
+
+func _load_sedan_model() -> void:
+	var gltf_document := GLTFDocument.new()
+	var gltf_state := GLTFState.new()
+	var load_result := gltf_document.append_from_file(ProjectSettings.globalize_path(SEDAN_MODEL_PATH), gltf_state)
+	if load_result != OK:
+		push_error("Could not load sedan model %s: %s" % [SEDAN_MODEL_PATH, error_string(load_result)])
+		return
+	var model_root := gltf_document.generate_scene(gltf_state)
+	if model_root == null:
+		push_error("Could not create a scene from sedan model %s." % SEDAN_MODEL_PATH)
+		return
+	_set_subtree_owner(model_root, model_root)
+	sedan_model_scene = PackedScene.new()
+	var pack_result := sedan_model_scene.pack(model_root)
+	if pack_result != OK:
+		push_error("Could not package sedan model %s: %s" % [SEDAN_MODEL_PATH, error_string(pack_result)])
+		sedan_model_scene = null
+	model_root.free()
+
+
+func _set_subtree_owner(node: Node, scene_root: Node) -> void:
+	for child in node.get_children():
+		child.owner = scene_root
+		_set_subtree_owner(child, scene_root)
+
+
+func _load_texture_file(resource_path: String) -> Texture2D:
+	var image := Image.load_from_file(ProjectSettings.globalize_path(resource_path))
+	if image.is_empty():
+		push_error("Could not load texture image %s." % resource_path)
+		return null
+	var mipmap_result := image.generate_mipmaps()
+	if mipmap_result != OK:
+		push_error("Could not generate texture mipmaps for %s: %s" % [resource_path, error_string(mipmap_result)])
+		return null
+	var texture := ImageTexture.create_from_image(image)
+	texture.resource_name = resource_path.get_file()
+	return texture
+
+
+func _build_garage_materials() -> void:
+	asphalt_material = _create_pbr_material(
+		_load_texture_file(ASPHALT_COLOR_PATH),
+		_load_texture_file(ASPHALT_NORMAL_PATH),
+		_load_texture_file(ASPHALT_ROUGHNESS_PATH),
+		null,
+		garage_texture_uv_repeat
+	)
+	concrete_material = _create_pbr_material(
+		_load_texture_file(CONCRETE_COLOR_PATH),
+		_load_texture_file(CONCRETE_NORMAL_PATH),
+		_load_texture_file(CONCRETE_ROUGHNESS_PATH),
+		null,
+		garage_texture_uv_repeat
+	)
+	metal_material = _create_pbr_material(
+		_load_texture_file(METAL_COLOR_PATH),
+		_load_texture_file(METAL_NORMAL_PATH),
+		_load_texture_file(METAL_ROUGHNESS_PATH),
+		_load_texture_file(METALNESS_PATH),
+		garage_texture_uv_repeat
+	)
+
+
+func _build_world_environment() -> void:
+	var panorama_texture := _load_texture_file(AUTOSHOP_HDRI_PATH)
+	if panorama_texture == null:
+		return
+	var panorama := PanoramaSkyMaterial.new()
+	panorama.panorama = panorama_texture
+	var sky := Sky.new()
+	sky.sky_material = panorama
+
+	garage_environment = Environment.new()
+	garage_environment.background_mode = Environment.BG_SKY
+	garage_environment.sky = sky
+	garage_environment.background_energy_multiplier = 0.28
+	garage_environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	garage_environment.ambient_light_energy = 0.65
+	garage_environment.ambient_light_sky_contribution = 0.22
+	garage_environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+
+	world_environment = WorldEnvironment.new()
+	world_environment.name = "GarageWorldEnvironment"
+	world_environment.environment = garage_environment
+	add_child(world_environment)
+
+
+func _add_garage_reflection_probe(parent: Node3D, probe_name: String, probe_position: Vector3, probe_size: Vector3) -> void:
+	var probe := ReflectionProbe.new()
+	probe.name = probe_name
+	probe.position = probe_position
+	probe.size = probe_size
+	probe.box_projection = true
+	probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	parent.add_child(probe)
+	reflection_probes.append(probe)
+
+
+func _add_garage_voxel_gi(parent: Node3D) -> void:
+	var voxel_gi := VoxelGI.new()
+	voxel_gi.name = "GarageVoxelGI"
+	voxel_gi.position = Vector3(0.0, 6.0, 0.0)
+	voxel_gi.size = Vector3(60.0, 14.0, 68.0)
+	match clampi(garage_voxel_gi_subdivision, 0, 2):
+		1:
+			voxel_gi.subdiv = VoxelGI.SUBDIV_128
+		2:
+			voxel_gi.subdiv = VoxelGI.SUBDIV_256
+		_:
+			voxel_gi.subdiv = VoxelGI.SUBDIV_64
+	parent.add_child(voxel_gi)
 
 
 func _build_first_map(map_root: Node3D) -> void:
@@ -1026,6 +1184,24 @@ func _set_active_layout(layout_index: int) -> void:
 
 func _set_active_map(map_index: int) -> void:
 	_set_active_layout(_get_layout_index(map_index))
+	call_deferred("_bake_active_garage_voxel_gi")
+
+
+func _bake_active_garage_voxel_gi() -> void:
+	if quality_preset_index == 0 or RenderingServer.get_rendering_device() == null:
+		return
+	var layout_index := _get_layout_index(current_map_index)
+	if layout_index >= map_roots.size():
+		return
+	var map_root := map_roots[layout_index]
+	if map_root.get_parent() != self:
+		return
+	var voxel_gi := map_root.get_node_or_null("GarageVoxelGI") as VoxelGI
+	if voxel_gi == null or voxel_gi.data != null:
+		return
+	voxel_gi.bake(self)
+	if voxel_gi.data == null:
+		push_error("VoxelGI failed to bake the active garage layout.")
 
 
 func _build_challenge_bays() -> void:
@@ -1068,13 +1244,21 @@ func _add_static_box(parent: Node3D, object_name: String, size: Vector3, object_
 	body.position = object_position
 	body.rotation_degrees = rotation_degrees
 	parent.add_child(body)
-	_add_box_visual(body, "PlaceholderMesh", size, Vector3.ZERO, color)
+	_add_box_visual(body, "PlaceholderMesh", size, Vector3.ZERO, color, _get_garage_surface_material(object_name))
 	var collision := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
 	shape.size = size
 	collision.shape = shape
 	body.add_child(collision)
 	return body
+
+
+func _get_garage_surface_material(object_name: String) -> StandardMaterial3D:
+	if object_name == "Map1Ground" or object_name == "Map2Ground":
+		return asphalt_material
+	if object_name == "AccessRamp":
+		return metal_material
+	return concrete_material
 
 
 func _add_parked_car(parent: Node3D, car_position: Vector3, yaw: float) -> void:
@@ -1089,8 +1273,29 @@ func _add_parked_car(parent: Node3D, car_position: Vector3, yaw: float) -> void:
 	collision.shape = shape
 	collision.position.y = 0.68
 	parked_car.add_child(collision)
-	_add_box_visual(parked_car, "ParkedBody", Vector3(1.9, 0.72, 4.4), Vector3(0.0, 0.55, 0.0), Color(0.32, 0.43, 0.49))
-	_add_box_visual(parked_car, "ParkedCabin", Vector3(1.52, 0.62, 2.15), Vector3(0.0, 1.16, -0.08), Color(0.18, 0.23, 0.26))
+	_add_sedan_visual(parked_car, 0.64)
+
+
+func _add_sedan_visual(parent: Node3D, vertical_offset: float) -> void:
+	if sedan_model_scene == null:
+		return
+	var sedan_instance := sedan_model_scene.instantiate()
+	if not sedan_instance is Node3D:
+		push_error("The imported sedan scene root must be a Node3D.")
+		sedan_instance.free()
+		return
+	var sedan_root := sedan_instance as Node3D
+	sedan_root.name = "SedanVisual"
+	sedan_root.scale = Vector3.ONE * sedan_model_scale
+	sedan_root.position = Vector3(0.0, vertical_offset, sedan_model_center_z_offset_m)
+	sedan_root.rotation.y = PI
+	parent.add_child(sedan_root)
+	for mesh_node in sedan_root.find_children("*", "MeshInstance3D", true, false):
+		var mesh_name := mesh_node.name.to_lower()
+		if parent is StaticBody3D:
+			(mesh_node as MeshInstance3D).gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		if mesh_name.contains("ground"):
+			(mesh_node as MeshInstance3D).visible = false
 
 
 func _build_vehicle() -> void:
@@ -1117,18 +1322,7 @@ func _build_vehicle() -> void:
 	cabin_collision.position = Vector3(0.0, 0.655, 0.15)
 	vehicle.add_child(cabin_collision)
 
-	_add_box_visual(vehicle, "LowerBody", Vector3(1.85, 0.52, 4.30), Vector3(0.0, 0.04, 0.0), Color(0.12, 0.32, 0.58))
-	_add_box_visual(vehicle, "Cabin", Vector3(1.58, 0.66, 2.18), Vector3(0.0, 0.57, 0.15), Color(0.10, 0.26, 0.43))
-	_add_box_visual(vehicle, "Roof", Vector3(1.43, 0.10, 1.55), Vector3(0.0, 0.96, 0.14), Color(0.12, 0.34, 0.61))
-	_add_box_visual(vehicle, "Windshield", Vector3(1.44, 0.43, 0.08), Vector3(0.0, 0.61, 0.91), Color(0.12, 0.19, 0.23))
-	_add_box_visual(vehicle, "RearWindow", Vector3(1.38, 0.39, 0.08), Vector3(0.0, 0.61, -1.19), Color(0.12, 0.19, 0.23))
-	_add_box_visual(vehicle, "Dashboard", Vector3(1.40, 0.20, 0.32), Vector3(0.0, 0.30, 0.91), Color(0.045, 0.055, 0.065))
-	_add_box_visual(vehicle, "FrontBumper", Vector3(1.82, 0.16, 0.18), Vector3(0.0, -0.10, 2.13), Color(0.08, 0.10, 0.12))
-	_add_box_visual(vehicle, "RearBumper", Vector3(1.82, 0.16, 0.18), Vector3(0.0, -0.10, -2.13), Color(0.08, 0.10, 0.12))
-	_add_box_visual(vehicle, "LeftHeadlight", Vector3(0.36, 0.16, 0.045), Vector3(0.57, 0.10, 2.18), Color(0.96, 0.88, 0.67))
-	_add_box_visual(vehicle, "RightHeadlight", Vector3(0.36, 0.16, 0.045), Vector3(-0.57, 0.10, 2.18), Color(0.96, 0.88, 0.67))
-	_add_box_visual(vehicle, "LeftTaillight", Vector3(0.38, 0.16, 0.045), Vector3(0.58, 0.11, -2.18), Color(0.72, 0.08, 0.06))
-	_add_box_visual(vehicle, "RightTaillight", Vector3(0.38, 0.16, 0.045), Vector3(-0.58, 0.11, -2.18), Color(0.72, 0.08, 0.06))
+	_add_sedan_visual(vehicle, 0.0)
 
 	front_left = _create_wheel("FrontLeft", Vector3(tuning.track_width * 0.5, tuning.wheel_mount_offset_y, tuning.wheelbase * 0.5), true, true)
 	front_right = _create_wheel("FrontRight", Vector3(-tuning.track_width * 0.5, tuning.wheel_mount_offset_y, tuning.wheelbase * 0.5), true, true)
@@ -1153,14 +1347,6 @@ func _create_wheel(wheel_name: String, wheel_position: Vector3, steering_wheel: 
 	wheel.wheel_friction_slip = tuning.tire_friction_slip
 	wheel.wheel_roll_influence = tuning.wheel_roll_influence
 	vehicle.add_child(wheel)
-
-	var tire := MeshInstance3D.new()
-	tire.name = "PlaceholderTire"
-	tire.mesh = _get_tire_mesh(tuning.wheel_radius)
-	tire.rotation.z = PI * 0.5
-	tire.material_override = _make_material(Color(0.035, 0.04, 0.045), 0.95)
-	wheel.add_child(tire)
-	wheel_visuals.append(tire)
 	return wheel
 
 
@@ -1358,7 +1544,7 @@ func _build_menus() -> void:
 
 	var settings_panel := PanelContainer.new()
 	settings_panel.name = "SettingsMenu"
-	settings_panel.custom_minimum_size = Vector2(800.0, 740.0)
+	settings_panel.custom_minimum_size = Vector2(820.0, 760.0)
 	settings_panel.visible = false
 	center.add_child(settings_panel)
 	settings_menu = settings_panel
@@ -1411,11 +1597,26 @@ func _build_menus() -> void:
 	sensitivity_slider.value_changed.connect(_on_mouse_sensitivity_changed)
 	sensitivity_row.add_child(sensitivity_slider)
 
+	var quality_row := HBoxContainer.new()
+	settings_content.add_child(quality_row)
+	var quality_label := Label.new()
+	quality_label.text = "Graphics quality"
+	quality_label.custom_minimum_size.x = 170.0
+	quality_row.add_child(quality_label)
+	graphics_quality_option = OptionButton.new()
+	graphics_quality_option.name = "GraphicsQuality"
+	graphics_quality_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for preset_name in QUALITY_PRESET_NAMES:
+		graphics_quality_option.add_item(preset_name)
+	graphics_quality_option.select(quality_preset_index)
+	graphics_quality_option.item_selected.connect(_on_graphics_quality_selected)
+	quality_row.add_child(graphics_quality_option)
+
 	var controls_title := Label.new()
 	controls_title.text = "CONTROLS  |  Select Rebind, then press a key, mouse button, or controller input."
 	settings_content.add_child(controls_title)
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(760.0, 480.0)
+	scroll.custom_minimum_size = Vector2(760.0, 420.0)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	settings_content.add_child(scroll)
 	var control_grid := GridContainer.new()
@@ -1635,6 +1836,61 @@ func _on_mouse_sensitivity_changed(value: float) -> void:
 	_save_settings()
 
 
+func _on_graphics_quality_selected(index: int) -> void:
+	quality_preset_index = clampi(index, 0, QUALITY_PRESET_NAMES.size() - 1)
+	_apply_visual_quality_preset(quality_preset_index)
+	_save_settings()
+
+
+func _apply_visual_quality_preset(index: int) -> void:
+	quality_preset_index = clampi(index, 0, QUALITY_PRESET_NAMES.size() - 1)
+	var render_scale: float
+	var shadow_distance: float
+	var shadow_atlas_size: int
+	var directional_shadow_mode: int
+	var msaa_selection: int
+	match quality_preset_index:
+		0:
+			render_scale = low_quality_render_scale
+			shadow_distance = low_quality_shadow_distance_m
+			shadow_atlas_size = low_quality_shadow_atlas_size
+			directional_shadow_mode = low_quality_directional_shadow_mode
+			msaa_selection = low_quality_msaa
+		2:
+			render_scale = high_quality_render_scale
+			shadow_distance = high_quality_shadow_distance_m
+			shadow_atlas_size = high_quality_shadow_atlas_size
+			directional_shadow_mode = high_quality_directional_shadow_mode
+			msaa_selection = high_quality_msaa
+		_:
+			render_scale = balanced_quality_render_scale
+			shadow_distance = balanced_quality_shadow_distance_m
+			shadow_atlas_size = balanced_quality_shadow_atlas_size
+			directional_shadow_mode = balanced_quality_directional_shadow_mode
+			msaa_selection = balanced_quality_msaa
+
+	var viewport := get_viewport()
+	viewport.scaling_3d_scale = render_scale
+	viewport.positional_shadow_atlas_size = shadow_atlas_size
+	match clampi(msaa_selection, 0, 2):
+		1:
+			viewport.msaa_3d = Viewport.MSAA_2X
+		2:
+			viewport.msaa_3d = Viewport.MSAA_4X
+		_:
+			viewport.msaa_3d = Viewport.MSAA_DISABLED
+	if directional_light != null:
+		directional_light.directional_shadow_max_distance = shadow_distance
+		directional_light.directional_shadow_mode = clampi(directional_shadow_mode, 0, 2)
+	var use_baked_gi := quality_preset_index > 0
+	for map_root in map_roots:
+		var voxel_gi := map_root.get_node_or_null("GarageVoxelGI") as VoxelGI
+		if voxel_gi != null:
+			voxel_gi.visible = use_baked_gi
+	if use_baked_gi:
+		call_deferred("_bake_active_garage_voxel_gi")
+
+
 func _on_rumble_toggled(enabled: bool) -> void:
 	rumble_enabled = enabled
 	if not rumble_enabled:
@@ -1644,6 +1900,7 @@ func _on_rumble_toggled(enabled: bool) -> void:
 
 
 func _load_settings() -> void:
+	quality_preset_index = clampi(default_quality_preset, 0, QUALITY_PRESET_NAMES.size() - 1)
 	if not FileAccess.file_exists(SETTINGS_PATH):
 		master_volume = db_to_linear(AudioServer.get_bus_volume_db(0))
 		return
@@ -1651,6 +1908,11 @@ func _load_settings() -> void:
 	master_volume = clampf(float(config.get_value("audio", "master_volume", 1.0)), 0.0, 1.0)
 	mouse_sensitivity_scale = clampf(float(config.get_value("input", "mouse_sensitivity_scale", 1.0)), 0.25, 2.5)
 	rumble_enabled = bool(config.get_value("input", "rumble_enabled", true))
+	quality_preset_index = clampi(
+		int(config.get_value("graphics", "quality_preset", default_quality_preset)),
+		0,
+		QUALITY_PRESET_NAMES.size() - 1
+	)
 	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(master_volume, 0.001)))
 	var overrides: Dictionary = config.get_value("controls", "overrides", {})
 	for action_name in overrides:
@@ -1688,6 +1950,7 @@ func _save_settings() -> void:
 	config.set_value("audio", "master_volume", master_volume)
 	config.set_value("input", "mouse_sensitivity_scale", mouse_sensitivity_scale)
 	config.set_value("input", "rumble_enabled", rumble_enabled)
+	config.set_value("graphics", "quality_preset", quality_preset_index)
 	_save_settings_config(config)
 
 
@@ -1767,24 +2030,21 @@ func _get_box_mesh(size: Vector3) -> BoxMesh:
 	return box
 
 
-func _get_tire_mesh(radius: float) -> CylinderMesh:
-	if tire_mesh_cache.has(radius):
-		return tire_mesh_cache[radius] as CylinderMesh
-	var tire_mesh := CylinderMesh.new()
-	tire_mesh.top_radius = radius
-	tire_mesh.bottom_radius = radius
-	tire_mesh.height = 0.22
-	tire_mesh.radial_segments = 20
-	tire_mesh_cache[radius] = tire_mesh
-	return tire_mesh
-
-
-func _add_box_visual(parent: Node3D, object_name: String, size: Vector3, object_position: Vector3, color: Color) -> MeshInstance3D:
+func _add_box_visual(
+	parent: Node3D,
+	object_name: String,
+	size: Vector3,
+	object_position: Vector3,
+	color: Color,
+	surface_material: StandardMaterial3D = null
+) -> MeshInstance3D:
 	var visual := MeshInstance3D.new()
 	visual.name = object_name
 	visual.mesh = _get_box_mesh(size)
 	visual.position = object_position
-	visual.material_override = _make_material(color, 0.82)
+	visual.material_override = surface_material if surface_material != null else _make_material(color, 0.82)
+	if object_name != "ActiveBayHighlight":
+		visual.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 	parent.add_child(visual)
 	return visual
 
@@ -1834,4 +2094,25 @@ func _make_material(color: Color, roughness: float) -> StandardMaterial3D:
 	if transparent:
 		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	material_cache[key] = material
+	return material
+
+
+func _create_pbr_material(
+	color_texture: Texture2D,
+	normal_texture: Texture2D,
+	roughness_texture: Texture2D,
+	metalness_texture: Texture2D,
+	uv_repeat: float
+) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.albedo_texture = color_texture
+	material.normal_texture = normal_texture
+	material.normal_enabled = true
+	material.roughness_texture = roughness_texture
+	material.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_GRAYSCALE
+	material.uv1_scale = Vector3.ONE * uv_repeat
+	if metalness_texture != null:
+		material.metallic = 1.0
+		material.metallic_texture = metalness_texture
+		material.metallic_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_GRAYSCALE
 	return material

@@ -1,6 +1,6 @@
-# Parking Ground Prototype
+# Multi-Storey Parking Game
 
-A Godot 4.8 prototype using `VehicleBody3D` and the built-in Jolt 3D physics engine. The test pad, sedan, cones, and markings are procedural placeholder geometry.
+A Godot 4.8 parking game using `VehicleBody3D` and Jolt physics. The compact two-level garage, ramps, pillars, kerbs, parked cars, marked bays, sedan, and HUD use procedural placeholder geometry.
 
 ## Run
 
@@ -24,11 +24,21 @@ A Godot 4.8 prototype using `VehicleBody3D` and the built-in Jolt 3D physics eng
 | Shift down / up | Q / E | LB / RB |
 | Look | Captured mouse | Right stick |
 | Change camera | C | Y |
-| Capture / release mouse | Left click / Esc | — |
+| Capture mouse / pause | Left click / Esc | B pauses / resumes |
+
+## Parking challenges
+
+The HUD buttons or **1 / 2 / 3** select forward, reverse, and parallel parking. **R** restarts the current challenge, **N** advances to the next one, and **F** enters free-roam; the buttons provide the same actions. There is no timer. To succeed, the whole car must fit inside the highlighted bay, be aligned within the exported tolerance, be fully stopped, and be in **P**. Completion and the selected challenge are saved in `user://parking_progress.cfg`.
+
+Garage impacts briefly show the other object and the estimated collision position in the HUD, with a red marker at that location. The driving and camera controls above continue to work in challenges and free-roam.
 
 Gears step in order **P → R → N → D** with E / RB; Q / LB steps the other way. From the starting P gear, press E once for R or three times for D. D and R provide automatic creep when the throttle is released. The HUD shows the selected gear, speed, camera, and mouse state.
 
 Press **F3** to toggle the debug overlay, which displays local acceleration, shaped driver inputs, and per-wheel tyre grip. Vehicle, steering, input, and camera tuning is centralized in [vehicle_tuning.tres](./vehicle_tuning.tres); edit its exported fields in the Godot Inspector. Controller deadzones are applied there before response curves and pedal/steering smoothing. Grip transfer is a lightweight approximation driven by measured longitudinal and lateral acceleration.
+
+The **C / Y** camera cycle selects chase, cockpit, and top-down views. Mouse look is active while the mouse is captured, and the right stick controls look in every view. Camera movement uses a swept collision volume so the view stays in front of walls and other physics geometry. Low-resolution left/right mirror feeds stay visible on the HUD; the rear camera appears while Reverse is selected. Parking sensors beep when an obstacle is close in Drive or Reverse, with faster beeps as the distance closes.
+
+Press **Esc** or controller **B** to pause. The pause menu and settings work with mouse clicks or controller focus navigation. Settings include master volume, mouse-look sensitivity, impact vibration, and control rebinding for keyboard keys, mouse buttons, controller buttons, and analog axes. Rebindings and settings are saved in `user://parking_settings.cfg`; resume restores mouse capture if it was active before pausing. The vibration setting applies to supported connected controllers.
 
 ## Smoke test
 
@@ -36,17 +46,22 @@ Run the headless behavior checks from the same project folder:
 
 ```powershell
 .\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/smoke_test.gd
+.\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/parking_hud_test.gd
+.\Godot_v4.8-stable_win64_console.exe --headless --path . --script res://tests/parking_challenge_test.gd
 ```
 
-The test checks Jolt configuration, the assigned tuning resource, debug overlay toggle, pedal deadzone, acceleration load transfer, gear changes, Ackermann steering, throttle and engine braking, service/parking/hand brakes, D/R creep, neutral behavior, and camera cycling.
+The tests cover vehicle behavior, HUD camera feeds, pause/settings menus, parking sensors and beeps, persistent control rebinding, garage challenges, and saved challenge progress.
 
 ## Manual test
 
-1. Start the project and wait for the sedan to settle in P.
-2. Press E three times to select D; release the controls briefly and confirm the sedan creeps forward.
-3. Use W and A/D (or RT and the left stick) to drive and steer through the cones.
-4. Release W to feel engine braking, then use S or LT to stop; press Space or controller A to test the handbrake.
-5. Select R with Q twice from D, then check reverse creep and throttle. Select N with Q once and confirm it coasts without engine force.
-6. Cycle chase, cockpit, and top-down cameras with C or controller Y. Click to capture the mouse for camera look, and press Esc to release it.
-7. With a controller connected, repeat using the analog triggers and sticks and the listed LB/RB/A/Y buttons.
-8. Press F3 and confirm local acceleration, driver inputs, and individual tyre-slip values update while driving.
+1. Start the project, choose Forward, and drive into the highlighted bay.
+2. Stop fully inside the marked lines, select P, and confirm the success status. Restart and confirm the challenge resets.
+3. Use Next or select Reverse, drive backward into its bay, stop, and select P.
+4. Select Parallel and maneuver into the side-facing bay; confirm the success criteria also apply there.
+5. Enter free-roam and drive between the lower level and upper level using the ramps. Check the walls, kerbs, pillars, and parked cars for collisions.
+6. Cause a gentle collision and confirm the HUD reports an object and position and a red marker appears at the estimated impact location.
+7. Restart the game and confirm completed challenges remain recorded. There is no countdown timer.
+8. Cycle chase, cockpit, and top-down cameras with C or controller Y. Click to capture the mouse for camera look, and press Esc to release it.
+9. With a controller connected, repeat using the analog triggers and sticks and the listed LB/RB/A/Y buttons. Press F3 to check the debug overlay.
+10. Pause with Esc or controller B, navigate to Settings using both mouse and controller, adjust volume/sensitivity, toggle vibration, and rebind a keyboard, mouse, controller-button, and analog-axis input.
+11. Drive close to a wall in D and R to check the proximity beeps and confirm the reverse camera appears only in R. Cause a collision with a controller connected and confirm impact vibration can be toggled in Settings.

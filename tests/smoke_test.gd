@@ -17,6 +17,7 @@ func _run_smoke_test() -> void:
 	var prototype := packed_scene.instantiate()
 	root.add_child(prototype)
 	await process_frame
+	prototype.call("_start_game")
 	var tuning := prototype.get("tuning") as VehicleTuning
 	if tuning == null:
 		_fail("The vehicle tuning resource was not assigned.")
@@ -199,8 +200,44 @@ func _run_smoke_test() -> void:
 	if int(prototype.get("camera_index")) != 2:
 		_fail("Camera cycling did not reach the top-down view.")
 		return
+	var camera_yaw_before := float(prototype.get("camera_yaw"))
+	Input.action_press("look_right")
+	for _frame in range(12):
+		await process_frame
+	Input.action_release("look_right")
+	if float(prototype.get("camera_yaw")) == camera_yaw_before:
+		_fail("The top-down camera did not respond to right-stick look input.")
+		return
+	camera_yaw_before = float(prototype.get("camera_yaw"))
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		var mouse_motion := InputEventMouseMotion.new()
+		mouse_motion.relative = Vector2(12.0, -6.0)
+		prototype.call("_input", mouse_motion)
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		if float(prototype.get("camera_yaw")) == camera_yaw_before:
+			_fail("Captured mouse movement did not rotate the camera.")
+			return
 
-	print("Smoke test passed: Jolt, gears, Ackermann steering, D/R creep, throttle, brakes, and cameras.")
+	var wall := StaticBody3D.new()
+	var wall_collision := CollisionShape3D.new()
+	var wall_shape := BoxShape3D.new()
+	wall_shape.size = Vector3(5.0, 4.0, 0.2)
+	wall_collision.shape = wall_shape
+	wall.position = Vector3(0.0, 1.0, -12.0)
+	wall.add_child(wall_collision)
+	prototype.add_child(wall)
+	await physics_frame
+	var safe_camera_position: Vector3 = prototype.call(
+		"_resolve_camera_collision",
+		Vector3(0.0, 1.0, -8.0),
+		Vector3(0.0, 1.0, -16.0)
+	)
+	if safe_camera_position.z <= -11.9:
+		_fail("The camera collision sweep did not stop before the wall.")
+		return
+
+	print("Smoke test passed: Jolt, gears, Ackermann steering, D/R creep, throttle, brakes, camera look, and collision.")
 	quit(0)
 
 
